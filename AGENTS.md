@@ -16,3 +16,4 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 - **Tareas programadas:** pg_cron + pg_net en Supabase llaman a las rutas `/api/*/tick` con `INGEST_SECRET` (URL y secreto en Vault: `configure_content_tick`, `configure_ingest`).
 - **Respaldo:** `.github/workflows/respaldo-diario.yml` guarda cada dia un `pg_dump` en el bucket privado `hancel-respaldos` (14 dias).
 - **Credenciales:** en `.env.local` (nunca en git). Nunca escribirlas en el codigo.
+- **Repositorio y despliegue:** el unico repositorio real de este proyecto es `https://github.com/santiagotllrz/engine-hancel.git` (`origin`, rama `main`). No usar ni subir a `hancel-xyz/hancel-content` ni `hancel-xyz/hancel-studio`. Al terminar cambios de codigo, avisar siempre y preguntar si se hace `commit` y `push` a `origin main`.
