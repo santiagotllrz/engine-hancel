@@ -247,6 +247,11 @@ export async function getTablero(): Promise<Tablero> {
 
   for (const n of filas) {
     const a = angulosPorNoticia.get(n.id) ?? null
+    const misPiezas = piezasPorNoticia.get(n.id) ?? []
+    // Una noticia creada a mano en Redaccion no entra al tablero de redes hasta
+    // que se publique en el portal y `desde-portal.ts` le cree su angulo/piezas.
+    if (n.status === "manual" && !a && misPiezas.length === 0) continue
+
     const angulo = a
       ? {
           id: a.id,
@@ -256,7 +261,6 @@ export async function getTablero(): Promise<Tablero> {
           status: a.status,
         }
       : null
-    const misPiezas = piezasPorNoticia.get(n.id) ?? []
     const analizada = n.status === "analyzed"
 
     const etapa = etapaDe(n.status, analizada, angulo, misPiezas)

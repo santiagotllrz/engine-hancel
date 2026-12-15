@@ -63,3 +63,41 @@ export async function imagenDeNoticia(accountId: string, newsId: string, candida
   }
   return null
 }
+
+/**
+ * Procesa una imagen subida a mano (archivo del equipo) con las mismas reglas
+ * que `imagenDeNoticia` (JPEG mozjpeg 82, maximo 1600 px) y la guarda en R2.
+ */
+export async function subirImagenManual(
+  accountId: string,
+  newsId: string,
+  bruto: Buffer,
+  credito: CreditoImagen
+): Promise<ImagenNoticia> {
+  const sharp = (await import("sharp")).default
+  const img = sharp(bruto)
+  const info = await img.metadata()
+  if (!info.width || !info.height) {
+    throw new Error("El archivo no es una imagen válida.")
+  }
+  if (info.width < 300) {
+    throw new Error("La imagen es demasiado pequeña (mínimo 300 px de ancho).")
+  }
+  const { data: jpg, info: salida } = await img
+    .rotate()
+    .resize({ width: 1600, withoutEnlargement: true })
+    .flatten({ background: "#ffffff" })
+    .jpeg({ quality: 82, mozjpeg: true })
+    .toBuffer({ resolveWithObject: true })
+
+  const supabase = supabaseAdmin()
+  const ruta = `redaccion/${accountId}/${newsId}.jpg`
+  const { error } = await supabase.storage.from(BUCKET).upload(ruta, jpg, { contentType: "image/jpeg", upsert: true })
+  if (error) throw new Error(`No se pudo subir la imagen: ${error.message}`)
+  return {
+    url: `${supabase.storage.from(BUCKET).getPublicUrl(ruta).data.publicUrl}?v=${Date.now().toString(36)}`,
+    ancho: salida.width,
+    alto: salida.height,
+    credito,
+  }
+}

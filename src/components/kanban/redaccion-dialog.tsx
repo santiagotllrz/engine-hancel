@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CheckIcon, CopyIcon, ExternalLinkIcon, PenLineIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, ExternalLinkIcon, PenLineIcon, PencilIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react"
 
 import { contenidoDeNoticia } from "@/app/estudio/actions"
 import { moverEnRedaccion, publicarEnWeb, redaccionCompleta, type RedaccionCompleta } from "@/app/estudio/redaccion-actions"
@@ -31,10 +31,12 @@ export function RedaccionDialog({
   ficha,
   abierta,
   onOpenChange,
+  onEditar,
 }: {
   ficha: FichaRedaccion | null
   abierta: boolean
   onOpenChange: (v: boolean) => void
+  onEditar?: (ficha: FichaRedaccion, datos: RedaccionCompleta) => void
 }) {
   const id = ficha?.newsId
   const estado = ficha?.redaccion?.status
@@ -59,7 +61,12 @@ export function RedaccionDialog({
   }, [id, abierta, estado])
 
   if (!ficha) return null
-  const inicial = ficha.redaccion?.status === "redactada" ? "redaccion" : ficha.analizada ? "analisis" : "noticia"
+  const inicial =
+    ficha.redaccion?.status === "redactada" || ficha.redaccion?.status === "borrador"
+      ? "redaccion"
+      : ficha.analizada
+        ? "analisis"
+        : "noticia"
 
   return (
     <Dialog open={abierta} onOpenChange={onOpenChange}>
@@ -74,25 +81,27 @@ export function RedaccionDialog({
 
         <Tabs key={ficha.newsId} defaultValue={inicial} className="flex min-h-0 flex-1 flex-col gap-3">
           <TabsList className="h-auto shrink-0 flex-wrap">
-            <TabsTrigger value="noticia">Noticia</TabsTrigger>
+            {!ficha.esManual ? <TabsTrigger value="noticia">Noticia</TabsTrigger> : null}
             {ficha.analizada ? <TabsTrigger value="analisis">Análisis</TabsTrigger> : null}
-            <TabsTrigger value="fuentes">Fuentes</TabsTrigger>
+            {!ficha.esManual ? <TabsTrigger value="fuentes">Fuentes</TabsTrigger> : null}
             <TabsTrigger value="redaccion">Redacción</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="noticia" className={PANEL}>
-            <div className="flex flex-col gap-3 text-sm">
-              <Campo etiqueta="Traída">{formatDateTime(ficha.creada)}</Campo>
-              {ficha.fechaSerper ? <Campo etiqueta="Publicada">{ficha.fechaSerper}</Campo> : null}
-              <Campo etiqueta="Snippet">{ficha.snippet ?? "(sin snippet)"}</Campo>
-              <div className="border-t pt-3">
-                <Button size="sm" variant="outline" render={<a href={ficha.link} target="_blank" rel="noreferrer" />}>
-                  <ExternalLinkIcon />
-                  Ver la fuente
-                </Button>
+          {!ficha.esManual ? (
+            <TabsContent value="noticia" className={PANEL}>
+              <div className="flex flex-col gap-3 text-sm">
+                <Campo etiqueta="Traída">{formatDateTime(ficha.creada)}</Campo>
+                {ficha.fechaSerper ? <Campo etiqueta="Publicada">{ficha.fechaSerper}</Campo> : null}
+                <Campo etiqueta="Snippet">{ficha.snippet ?? "(sin snippet)"}</Campo>
+                <div className="border-t pt-3">
+                  <Button size="sm" variant="outline" render={<a href={ficha.link} target="_blank" rel="noreferrer" />}>
+                    <ExternalLinkIcon />
+                    Ver la fuente
+                  </Button>
+                </div>
               </div>
-            </div>
-          </TabsContent>
+            </TabsContent>
+          ) : null}
 
           {ficha.analizada ? (
             <TabsContent value="analisis" className={PANEL}>
@@ -100,12 +109,14 @@ export function RedaccionDialog({
             </TabsContent>
           ) : null}
 
-          <TabsContent value="fuentes" className={PANEL}>
-            <PanelFuentes datos={datos} cargando={cargando} />
-          </TabsContent>
+          {!ficha.esManual ? (
+            <TabsContent value="fuentes" className={PANEL}>
+              <PanelFuentes datos={datos} cargando={cargando} />
+            </TabsContent>
+          ) : null}
 
           <TabsContent value="redaccion" className={PANEL}>
-            <PanelRedaccion ficha={ficha} datos={datos} cargando={cargando} />
+            <PanelRedaccion ficha={ficha} datos={datos} cargando={cargando} onEditar={onEditar} />
           </TabsContent>
         </Tabs>
       </DialogContent>
@@ -200,7 +211,8 @@ function Refs({ ids, citadas }: { ids: string[]; citadas: RedaccionCompleta["cit
     <p className="mt-1 flex flex-wrap gap-1">
       {ids.map((id) => {
         const c = citadas.find((x) => x.id === id)
-        return c ? (
+        if (!c) return null
+        return c.url ? (
           <a
             key={id}
             href={c.url}
@@ -211,7 +223,11 @@ function Refs({ ids, citadas }: { ids: string[]; citadas: RedaccionCompleta["cit
           >
             {id} · {c.medio || c.titulo}
           </a>
-        ) : null
+        ) : (
+          <span key={id} className="text-muted-foreground rounded border px-1.5 py-0.5 font-sans text-[10px]" title={c.titulo}>
+            {id} · {c.medio || c.titulo}
+          </span>
+        )
       })}
     </p>
   )
@@ -230,7 +246,17 @@ function comoTexto(r: Redaccion, citadas: RedaccionCompleta["citadas"]): string 
   ].join("\n")
 }
 
-function PanelRedaccion({ ficha, datos, cargando }: { ficha: FichaRedaccion; datos: RedaccionCompleta | null; cargando: boolean }) {
+function PanelRedaccion({
+  ficha,
+  datos,
+  cargando,
+  onEditar,
+}: {
+  ficha: FichaRedaccion
+  datos: RedaccionCompleta | null
+  cargando: boolean
+  onEditar?: (ficha: FichaRedaccion, datos: RedaccionCompleta) => void
+}) {
   const [pending, start] = React.useTransition()
   const [aviso, setAviso] = React.useState<{ ok: boolean; texto: string } | null>(null)
   const [copiado, setCopiado] = React.useState(false)
@@ -291,6 +317,12 @@ function PanelRedaccion({ ficha, datos, cargando }: { ficha: FichaRedaccion; dat
           ) : null}
         </span>
       ) : null}
+      {(status === "redactada" || status === "borrador") && datos && onEditar ? (
+        <Button size="sm" variant="outline" disabled={pending} onClick={() => onEditar(ficha, datos)}>
+          <PencilIcon />
+          Editar
+        </Button>
+      ) : null}
       {status === "redactada" && r ? (
         <Button
           size="sm"
@@ -305,7 +337,7 @@ function PanelRedaccion({ ficha, datos, cargando }: { ficha: FichaRedaccion; dat
           {copiado ? "Copiada" : "Copiar texto"}
         </Button>
       ) : null}
-      {ficha.analizada && !enCurso && ficha.etapa !== "vetada" ? (
+      {!ficha.esManual && ficha.analizada && !enCurso && ficha.etapa !== "vetada" ? (
         <Button size="sm" variant={status === "redactada" ? "outline" : "default"} disabled={pending} onClick={() => accion("redaccion")}>
           {status === "sin_redaccion" ? <PenLineIcon /> : <RefreshCwIcon />}
           {status === "sin_redaccion" ? "Redactar" : "Volver a redactar"}
@@ -424,9 +456,13 @@ function PanelRedaccion({ ficha, datos, cargando }: { ficha: FichaRedaccion; dat
               {usadas.map((c) => (
                 <li key={c.id}>
                   <span className="text-foreground font-medium">{c.id}</span> ·{" "}
-                  <a href={c.url} target="_blank" rel="noreferrer" className="hover:text-foreground underline underline-offset-2">
-                    {c.medio || c.titulo}
-                  </a>
+                  {c.url ? (
+                    <a href={c.url} target="_blank" rel="noreferrer" className="hover:text-foreground underline underline-offset-2">
+                      {c.medio || c.titulo}
+                    </a>
+                  ) : (
+                    <span>{c.medio || c.titulo}</span>
+                  )}
                   {c.titulo && c.medio ? `: ${c.titulo}` : ""}
                   {c.id === r.fuente_principal ? " (origen de la noticia)" : ""}
                 </li>

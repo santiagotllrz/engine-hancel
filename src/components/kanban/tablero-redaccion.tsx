@@ -1,12 +1,16 @@
 "use client"
 
 import * as React from "react"
+import { PlusIcon } from "lucide-react"
 
-import { guardarEnvioWebAuto, moverEnRedaccion } from "@/app/estudio/redaccion-actions"
+import { guardarEnvioWebAuto, moverEnRedaccion, redaccionCompleta, type RedaccionCompleta } from "@/app/estudio/redaccion-actions"
+import { EditorRedaccionDialog, type DatosInicialesEditor } from "@/components/kanban/editor-redaccion-dialog"
 import { IndicadorModo } from "@/components/kanban/tablero"
 import { RedaccionDialog } from "@/components/kanban/redaccion-dialog"
 import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
+import type { TipoFuenteManual } from "@/engine/redaccion/insumos"
 import type { EtapaRedaccion, FichaRedaccion, TableroRedaccion as Datos } from "@/lib/redaccion-data"
 
 /**
@@ -34,6 +38,7 @@ const GRUPOS: Grupo[] = [
   {
     titulo: "Contenido",
     etapas: [
+      { id: "borrador", titulo: "Borradores", pista: "En edición, no sale al portal" },
       { id: "en_redaccion", titulo: "En redacción", pista: "Investigando y escribiendo" },
       { id: "redactada", titulo: "Redactadas", pista: "Noticia escrita, con sus fuentes" },
       { id: "en_web", titulo: "En la web", pista: "Publicadas en el portal de noticias" },
@@ -61,9 +66,42 @@ function destino(origen: EtapaRedaccion, etapa: EtapaRedaccion): "analizada" | "
   return null
 }
 
+function aDatosIniciales(ficha: FichaRedaccion, datos: RedaccionCompleta): DatosInicialesEditor {
+  const r = datos.redaccion
+  const tipoValido = (t: string): TipoFuenteManual =>
+    t === "primaria" || t === "parte_interesada" || t === "medio" ? t : "medio"
+  return {
+    newsId: ficha.newsId,
+    status: datos.status,
+    webVersion: datos.webVersion,
+    esManual: datos.esManual,
+    titular: r?.titular ?? ficha.titulo,
+    resumen: r?.resumen ?? "",
+    entradaParrafos: r?.entrada.parrafos ?? [],
+    entradaFuentes: r?.entrada.fuentes ?? [],
+    secciones: r?.secciones ?? [],
+    fuentes: datos.citadas.map((c) => ({
+      id: c.id,
+      medio: c.medio ?? "",
+      titulo: c.titulo ?? "",
+      url: c.url ?? "",
+      fecha: c.fecha ?? "",
+      tipo: tipoValido(c.tipo),
+    })),
+    fuentePrincipal: r?.fuente_principal ?? null,
+    nichoSlug: datos.nichoSlug ?? ficha.redaccion?.nicho_slug ?? null,
+    etiquetas: datos.etiquetas.length ? datos.etiquetas : (ficha.keywords ?? []),
+    imagen: datos.imagen
+      ? { url: datos.imagen, ancho: datos.imagenAncho, alto: datos.imagenAlto, credito: datos.imagenCredito }
+      : null,
+  }
+}
+
 export function TableroRedaccion({ datos }: { datos: Datos }) {
   const [abiertaId, setAbiertaId] = React.useState<string | null>(null)
   const [abierta, setAbierta] = React.useState(false)
+  const [editorAbierto, setEditorAbierto] = React.useState(false)
+  const [editorInicial, setEditorInicial] = React.useState<DatosInicialesEditor | null>(null)
   const [arrastrando, setArrastrando] = React.useState<FichaRedaccion | null>(null)
   const [moviendo, setMoviendo] = React.useState<string | null>(null)
   const [aviso, setAviso] = React.useState<{ tipo: "error" | "ok"; texto: string } | null>(null)
@@ -76,6 +114,33 @@ export function TableroRedaccion({ datos }: { datos: Datos }) {
     }
     return null
   }, [abiertaId, datos])
+
+  async function abrirFicha(f: FichaRedaccion) {
+    if (f.etapa === "borrador") {
+      setAviso(null)
+      setMoviendo(f.newsId)
+      try {
+        const r = await redaccionCompleta(f.newsId)
+        if (!r.ok) {
+          setAviso({ tipo: "error", texto: r.error })
+          return
+        }
+        setEditorInicial(aDatosIniciales(f, r.datos))
+        setEditorAbierto(true)
+      } finally {
+        setMoviendo(null)
+      }
+      return
+    }
+    setAbiertaId(f.newsId)
+    setAbierta(true)
+  }
+
+  function abrirEditorDesdeFicha(f: FichaRedaccion, completos: RedaccionCompleta) {
+    setAbierta(false)
+    setEditorInicial(aDatosIniciales(f, completos))
+    setEditorAbierto(true)
+  }
 
   async function soltar(f: FichaRedaccion, etapa: EtapaRedaccion) {
     const d = destino(f.etapa, etapa)
@@ -94,10 +159,22 @@ export function TableroRedaccion({ datos }: { datos: Datos }) {
 
   return (
     <>
-      <p className="text-muted-foreground text-xs">
-        Umbral de redacción: {datos.umbral === null ? "sin definir (solo se redacta lo que pidas a mano)" : `${datos.umbral}/10`}. Se
-        cambia en Configuración → General.
-      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-muted-foreground text-xs">
+          Umbral de redacción: {datos.umbral === null ? "sin definir (solo se redacta lo que pidas a mano)" : `${datos.umbral}/10`}. Se
+          cambia en Configuración → General.
+        </p>
+        <Button
+          size="sm"
+          onClick={() => {
+            setEditorInicial(null)
+            setEditorAbierto(true)
+          }}
+        >
+          <PlusIcon className="size-4" />
+          Nueva noticia
+        </Button>
+      </div>
       {aviso ? (
         <p
           className={`rounded-md border px-3 py-2 text-sm ${
@@ -134,10 +211,7 @@ export function TableroRedaccion({ datos }: { datos: Datos }) {
                     extra={etapa.id === "en_web" ? <SwitchWeb auto={datos.web.auto} onAviso={setAviso} /> : null}
                     moviendo={moviendo}
                     acepta={arrastrando !== null && destino(arrastrando.etapa, etapa.id) !== null}
-                    onAbrir={(f) => {
-                      setAbiertaId(f.newsId)
-                      setAbierta(true)
-                    }}
+                    onAbrir={abrirFicha}
                     onArrastrar={setArrastrando}
                     onSoltar={(f) => soltar(f, etapa.id)}
                   />
@@ -148,7 +222,15 @@ export function TableroRedaccion({ datos }: { datos: Datos }) {
         })}
       </div>
 
-      <RedaccionDialog ficha={ficha} abierta={abierta} onOpenChange={setAbierta} />
+      <RedaccionDialog ficha={ficha} abierta={abierta} onOpenChange={setAbierta} onEditar={abrirEditorDesdeFicha} />
+      <EditorRedaccionDialog
+        abierta={editorAbierto}
+        onOpenChange={setEditorAbierto}
+        nichos={datos.nichos}
+        inicial={editorInicial}
+        onGuardado={(texto) => setAviso({ tipo: "ok", texto })}
+        onEliminado={(texto) => setAviso({ tipo: "ok", texto })}
+      />
     </>
   )
 }
@@ -183,7 +265,7 @@ function Columna({
 }) {
   const [encima, setEncima] = React.useState(false)
   const ocultas = total - fichas.length
-  const fija = etapa === "descartado_fecha" || etapa === "repetida" || etapa === "vetada"
+  const fija = etapa === "borrador" || etapa === "descartado_fecha" || etapa === "repetida" || etapa === "vetada"
 
   return (
     <div
@@ -256,6 +338,8 @@ function Columna({
                       Bajo umbral
                     </Badge>
                   ) : null}
+                  {f.esManual ? <Badge variant="outline">Manual</Badge> : null}
+                  {f.redaccion?.status === "borrador" ? <Badge variant="secondary">Borrador</Badge> : null}
                   {f.redaccion?.status === "redactada" && f.redaccion.word_count ? (
                     <Badge variant="secondary">{f.redaccion.word_count} palabras</Badge>
                   ) : null}

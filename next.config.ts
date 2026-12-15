@@ -16,6 +16,11 @@ const nextConfig: NextConfig = {
       "./node_modules/ffmpeg-static/ffmpeg",
     ],
   },
+  experimental: {
+    serverActions: {
+      bodySizeLimit: "10mb",
+    },
+  },
   serverExternalPackages: ["ffmpeg-static"],
 };
 

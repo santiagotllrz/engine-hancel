@@ -1280,7 +1280,7 @@ create table if not exists public.news_redacciones (
   created_at       timestamptz not null default now(),
   updated_at       timestamptz not null default now(),
   constraint news_redacciones_status_check
-    check (status in ('pendiente', 'redactando', 'redactada', 'material_insuficiente', 'error', 'descartada'))
+    check (status in ('borrador', 'pendiente', 'redactando', 'redactada', 'material_insuficiente', 'error', 'descartada'))
 );
 create index if not exists news_redacciones_account_idx on public.news_redacciones (account_id, status);
 alter table public.news_redacciones enable row level security;

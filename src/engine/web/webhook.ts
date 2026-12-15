@@ -222,7 +222,7 @@ async function noticiaParaEnviar(fila: FilaRedaccion, publicadaAt: string) {
     minutos_lectura: Math.max(1, Math.ceil(palabras / 200)),
     redactada_at: fila.redactada_at,
     publicada_at: publicadaAt,
-    url_original: news.link,
+    url_original: news.link && !news.link.startsWith("manual://") ? news.link : null,
   }
 }
 

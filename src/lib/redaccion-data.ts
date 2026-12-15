@@ -2,6 +2,7 @@ import "server-only"
 
 import { comoHora } from "@/engine/agents/turno"
 import { ajustesDe, type Agente } from "@/engine/agents/settings"
+import { nichosDeCuenta, type Nicho } from "@/engine/redaccion/nicho"
 import { supabaseAdmin } from "@/engine/supabase-admin"
 import { idDeCuentaActual } from "@/lib/accounts"
 import type { ModoDeEtapa } from "@/lib/kanban-data"
@@ -19,6 +20,7 @@ import type { ModoDeEtapa } from "@/lib/kanban-data"
 export type EtapaRedaccion =
   | "sin_analizar"
   | "analizada"
+  | "borrador"
   | "en_redaccion"
   | "redactada"
   | "en_web"
@@ -70,6 +72,8 @@ export type FichaRedaccion = {
   miniatura: string | null
   /** Esta por debajo del umbral de redaccion y alguien la pidio a mano. */
   bajoUmbral: boolean
+  /** Noticia creada a mano desde el estudio (no vino de la extraccion automatica). */
+  esManual: boolean
 }
 
 export type TableroRedaccion = {
@@ -79,6 +83,8 @@ export type TableroRedaccion = {
   umbral: number | null
   /** El portal de noticias: si esta conectado y si el envio es automatico. */
   web: { conectado: boolean; auto: boolean }
+  /** Nichos activos de la cuenta, para el selector del editor manual. */
+  nichos: Nicho[]
 }
 
 const VISIBLES = 60
@@ -87,6 +93,7 @@ const MAX_FILAS = 3000
 const VACIO = (): Record<EtapaRedaccion, FichaRedaccion[]> => ({
   sin_analizar: [],
   analizada: [],
+  borrador: [],
   en_redaccion: [],
   redactada: [],
   en_web: [],
@@ -98,8 +105,9 @@ const VACIO = (): Record<EtapaRedaccion, FichaRedaccion[]> => ({
 })
 
 function etapaDe(estadoNoticia: string, r: RedaccionResumen | null): EtapaRedaccion {
-  // Lo ya redactado manda: si se escribio, se ve aunque despues la noticia se
-  // marcara de otra forma en el otro pipeline.
+  // Lo ya redactado o en borrador manda: si se escribio, se ve aunque despues
+  // la noticia se marcara de otra forma en el otro pipeline.
+  if (r?.status === "borrador") return "borrador"
   if (r?.status === "redactada") return r.web_status === "enviada" ? "en_web" : "redactada"
   if (estadoNoticia === "discarded_date") return "descartado_fecha"
   if (estadoNoticia === "vetada") return "vetada"
@@ -108,6 +116,7 @@ function etapaDe(estadoNoticia: string, r: RedaccionResumen | null): EtapaRedacc
   if (r?.status === "material_insuficiente") return "sin_material"
   if (r?.status === "descartada") return r.error?.startsWith("Repite") ? "repetida" : "descartado"
   if (r) return "en_redaccion"
+  if (estadoNoticia === "manual") return "borrador"
   return estadoNoticia === "analyzed" ? "analizada" : "sin_analizar"
 }
 
@@ -115,7 +124,7 @@ export async function getTableroRedaccion(): Promise<TableroRedaccion> {
   const supabase = supabaseAdmin()
   const accountId = await idDeCuentaActual()
 
-  const [{ data: noticias, error }, { data: redacciones }, { data: config }] = await Promise.all([
+  const [{ data: noticias, error }, { data: redacciones }, { data: config }, nichosCuenta] = await Promise.all([
     supabase
       .from("raw_news")
       .select("id, title, source, link, niche, tema, status, relevance_score, created_at, date_serper, snippet, analysis_notes, keywords_matched, content_fetch_status, image_url")
@@ -127,6 +136,7 @@ export async function getTableroRedaccion(): Promise<TableroRedaccion> {
       .select("raw_news_id, status, titular, word_count, imagen_url, error, intentos, promovida_a_mano, redactada_at, model, nicho_slug, nicho_nombre, web_status, web_url, web_error, web_enviada_at, web_version, version")
       .eq("account_id", accountId),
     supabase.from("generation_config").select("redaccion_score_threshold, web_envio_auto").eq("account_id", accountId).maybeSingle(),
+    nichosDeCuenta(accountId),
   ])
   const { conexionWeb } = await import("@/engine/web/webhook")
   const web = { conectado: Boolean(await conexionWeb(accountId)), auto: (config as { web_envio_auto?: boolean } | null)?.web_envio_auto !== false }
@@ -175,8 +185,9 @@ export async function getTableroRedaccion(): Promise<TableroRedaccion> {
       keywords: n.keywords_matched,
       estadoContenido: n.content_fetch_status,
       redaccion: r,
-      miniatura: r?.status === "redactada" ? r.imagen_url : null,
+      miniatura: r?.status === "redactada" || r?.status === "borrador" ? r.imagen_url : null,
       bajoUmbral: Boolean(r?.promovida_a_mano && umbral !== null && n.relevance_score !== null && n.relevance_score < umbral),
+      esManual: n.status === "manual",
     })
   }
 
@@ -187,7 +198,14 @@ export async function getTableroRedaccion(): Promise<TableroRedaccion> {
     fichas[etapa] = porEtapa[etapa].slice(0, VISIBLES)
   }
 
-  return { fichas, conteos, modos: await modosDeEtapa(accountId), umbral, web }
+  return {
+    fichas,
+    conteos,
+    modos: await modosDeEtapa(accountId),
+    umbral,
+    web,
+    nichos: nichosCuenta.map(({ slug, nombre }) => ({ slug, nombre })),
+  }
 }
 
 const AGENTE_DE_ETAPA: Partial<Record<EtapaRedaccion, { agente: Agente; nombre: string }>> = {

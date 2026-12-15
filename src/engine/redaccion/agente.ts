@@ -165,7 +165,7 @@ export function contarPalabras(r: Pick<Redaccion, "entrada" | "secciones">): num
   return cuerpo.split(/\s+/).filter(Boolean).length
 }
 
-function normalizar(bruto: unknown): Redaccion {
+export function normalizarRedaccion(bruto: unknown): Redaccion {
   const o = (bruto ?? {}) as Record<string, unknown>
   const entrada = (o.entrada ?? {}) as Record<string, unknown>
   const secciones = (Array.isArray(o.secciones) ? o.secciones : []) as Record<string, unknown>[]
@@ -186,6 +186,8 @@ function normalizar(bruto: unknown): Redaccion {
   r.word_count = contarPalabras(r)
   return r
 }
+
+const normalizar = normalizarRedaccion
 
 export async function redactarNoticia(
   accountId: string,
@@ -294,4 +296,80 @@ export async function completarFuentesPorBloque(
   const secciones = redaccion.secciones.map((s, i) => ({ ...s, fuentes: con(s, i + 1) }))
   const usadas = [...new Set([...redaccion.fuentes_usadas, entrada.fuentes, ...secciones.map((s) => s.fuentes)].flat())]
   return { ...redaccion, entrada, secciones, fuentes_usadas: usadas }
+}
+
+/**
+ * Redacta un borrador a partir de insumos manuales (textos pegados, archivos
+ * extraidos e imagenes opcionales) y las fuentes oficiales que el usuario haya
+ * cargado. Reutiliza el mismo prompt editorial configurado para la cuenta.
+ */
+export async function redactarDesdeInsumos(
+  accountId: string,
+  entrada: {
+    indicaciones?: string | null
+    insumos: { nombre: string; texto: string }[]
+    fuentes: { id: string; medio: string; titulo: string; url: string; fecha: string; tipo: string }[]
+    imagenes?: string[]
+    nichos?: { slug: string; nombre: string; descripcion?: string | null }[]
+  },
+  model: string,
+  system: string = REDACCION_SYSTEM
+): Promise<{ redaccion: Redaccion; nichoSlug: string | null; etiquetas: string[]; uso: UsoClaude }> {
+  const systemManual = `${system}
+
+ADAPTACIÓN PARA REDACCIÓN MANUAL CON INSUMOS
+- El material factual viene en "insumos" (documentos, notas o textos de apoyo que subió el editor) y/o en las imágenes adjuntas. Usa únicamente esa información verificable; no inventes datos, cifras ni citas.
+- "fuentes" contiene las fuentes oficiales que el editor registró manualmente (f1, f2…). Si hay fuentes registradas, atribuye cada bloque usando esos IDs en entrada.fuentes, secciones[].fuentes, fuente_principal y fuentes_usadas. Si "fuentes" viene vacío, redacta igual la noticia completa con base en "insumos" y deja los arreglos de IDs vacíos (no devuelvas material_insuficiente solo por no tener fuentes registradas).
+- Si se incluye "nichos", agrega en el JSON de respuesta el campo "nicho_slug" con el slug exacto que mejor corresponda, y opcionalmente "etiquetas" (2 a 4 palabras clave).`
+
+  const payloadEntrada = {
+    indicaciones: entrada.indicaciones?.trim() || null,
+    nichos: entrada.nichos ?? [],
+    fuentes: entrada.fuentes,
+    insumos: entrada.insumos.map((i) => ({ nombre: i.nombre, contenido: i.texto.slice(0, 18_000) })),
+  }
+
+  const promptTexto = JSON.stringify(payloadEntrada, null, 1)
+
+  let r = await llamarClaude({
+    accountId,
+    model,
+    system: systemManual,
+    prompt: promptTexto,
+    imagenes: entrada.imagenes?.length ? entrada.imagenes : undefined,
+    maxTokens: 8000,
+    timeoutMs: 240_000,
+  })
+  if (!r.ok) throw new Error(r.error)
+
+  let bruto: unknown
+  try {
+    bruto = parsearJSONDeClaude(r.texto)
+  } catch {
+    r = await llamarClaude({
+      accountId,
+      model,
+      system: systemManual,
+      prompt: promptTexto,
+      imagenes: entrada.imagenes?.length ? entrada.imagenes : undefined,
+      maxTokens: 8000,
+      timeoutMs: 240_000,
+    })
+    if (!r.ok) throw new Error(r.error)
+    bruto = parsearJSONDeClaude(r.texto)
+  }
+
+  const o = (bruto ?? {}) as Record<string, unknown>
+  const redaccion = normalizarRedaccion(o)
+  if (redaccion.status === "ok" && (!redaccion.titular || (redaccion.entrada.parrafos.length === 0 && redaccion.secciones.length === 0))) {
+    throw new Error("La redacción llegó incompleta (sin titular o sin cuerpo).")
+  }
+
+  const nichoSlug =
+    typeof o.nicho_slug === "string" && o.nicho_slug.trim() ? o.nicho_slug.trim() : null
+  const etiquetas = Array.isArray(o.etiquetas)
+    ? o.etiquetas.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim())
+    : []
+
+  return { redaccion, nichoSlug, etiquetas, uso: r.uso }
 }
