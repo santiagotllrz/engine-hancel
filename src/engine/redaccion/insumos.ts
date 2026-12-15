@@ -222,15 +222,16 @@ Vas a redactar la noticia a partir del material de apoyo y las fuentes que te en
       .map((ins, idx) => `### Insumo ${idx + 1}: ${ins.nombre}\n${ins.texto.trim()}`)
       .join("\n\n")
     partes.push(`MATERIAL DE APOYO:\n${bloqueInsumos}`)
+    if (opciones.tieneImagenes) {
+      partes.push(
+        `[NOTA: Recuerda adjuntar también en el chat externo las imágenes que cargaste como apoyo, ya que el portapapeles solo copia texto.]`
+      )
+    }
+  } else {
+    partes.push(`MATERIAL DE APOYO:\nMaterial adjunto.`)
   }
 
-  if (opciones.insumos.length === 0 || opciones.tieneImagenes) {
-    partes.push(
-      opciones.tieneImagenes
-        ? `[NOTA: Recuerda adjuntar también en el chat externo las imágenes que cargaste como apoyo, ya que el portapapeles solo copia texto.]`
-        : `MATERIAL DE APOYO:\n[PEGA AQUÍ LOS TEXTOS, COMUNICADOS, NOTAS O ADJUNTA TUS ARCHIVOS/PDFs EN ESTE CHAT]`
-    )
-  }
+  partes.push(`TEXTOS ADICIONALES (opcional):\n`)
 
   return partes.join("\n\n")
 }
