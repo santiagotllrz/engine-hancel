@@ -7,6 +7,7 @@ import {
   CheckIcon,
   ClipboardPasteIcon,
   CopyIcon,
+  DownloadIcon,
   FileTextIcon,
   ImageIcon,
   Loader2Icon,
@@ -73,6 +74,29 @@ function contarPalabrasTexto(entrada: string[], secciones: SeccionEdit[]): numbe
 function contarPalabrasFrase(s: string): number {
   const t = s.trim()
   return t ? t.split(/\s+/).filter(Boolean).length : 0
+}
+
+function limpiarCitasVista(texto: string): string {
+  return texto
+    .replace(/<\/?cite[^>]*>/gi, "")
+    .replace(/\[cite(?:_start|_end)?(?::[^\]]*)?\]/gi, "")
+    .replace(/【[^】]*†[^】]*】/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([.,;:!?»)])/g, "$1")
+    .trim()
+}
+
+function nombreMedioFuente(f: FuenteManual): string {
+  const m = f.medio.trim()
+  if (m && !/^(www\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(m)) return m
+  if (f.url) {
+    try {
+      return new URL(f.url).hostname.replace(/^www\./, "")
+    } catch {
+      // respaldo
+    }
+  }
+  return m || f.titulo.trim() || f.url.trim()
 }
 
 function siguienteIdFuente(fuentes: FuenteManual[]): string {
@@ -179,10 +203,11 @@ function EditorFormulario({
   const [jsonExterno, setJsonExterno] = React.useState("")
   const [importandoJson, setImportandoJson] = React.useState(false)
 
-  // Guardado / eliminacion
+  // Guardado / eliminacion / PDF
   const [guardando, setGuardando] = React.useState<"borrador" | "redactada" | null>(null)
   const [confirmarEliminar, setConfirmarEliminar] = React.useState(false)
   const [eliminando, setEliminando] = React.useState(false)
+  const [descargandoPdf, setDescargandoPdf] = React.useState(false)
 
   const palabrasCuerpo = React.useMemo(() => contarPalabrasTexto(entradaParrafos, secciones), [entradaParrafos, secciones])
   const palabrasTitular = React.useMemo(() => contarPalabrasFrase(titular), [titular])
@@ -479,6 +504,52 @@ function EditorFormulario({
       setAviso({ tipo: "error", texto: "No se pudo guardar la noticia." })
     } finally {
       setGuardando(null)
+    }
+  }
+
+  async function onDescargarPdf() {
+    setAviso(null)
+    setDescargandoPdf(true)
+    try {
+      const res = await fetch("/api/redaccion/pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          titular,
+          resumen: resumen.trim() || null,
+          nicho: nichoActual?.nombre ?? null,
+          entrada: { parrafos: entradaParrafos, fuentes: entradaFuentes },
+          secciones,
+          fuentes: fuentesActivas().map((f) => ({ id: f.id, medio: f.medio, titulo: f.titulo, url: f.url })),
+          fuentePrincipal,
+          imagenUrl: imagen?.url ?? null,
+          imagenCredito:
+            imgCreditoMedio.trim() || imgCreditoAutor.trim()
+              ? { medio: imgCreditoMedio.trim() || null, autor: imgCreditoAutor.trim() || null }
+              : null,
+        }),
+      })
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null
+        setAviso({ tipo: "error", texto: err?.error ?? "No se pudo generar el PDF." })
+        return
+      }
+      const blob = await res.blob()
+      const cd = res.headers.get("content-disposition") ?? ""
+      const match = cd.match(/filename="([^"]+)"/i)
+      const nombre = match?.[1] || "noticia.pdf"
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = nombre
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setAviso({ tipo: "error", texto: "No se pudo descargar el PDF." })
+    } finally {
+      setDescargandoPdf(false)
     }
   }
 
@@ -1161,10 +1232,20 @@ function EditorFormulario({
           {/* -------------------------------------------- PESTAÑA VISTA PREVIA */}
           <TabsContent value="vista" className={PANEL}>
             <div className="flex flex-col gap-3 pb-2">
-              {resumen.trim() ? (
+              <div className="mx-auto flex w-full max-w-2xl flex-wrap items-center justify-between gap-2">
+                <span className="text-muted-foreground text-xs">
+                  Así se verá publicada (sin marcas técnicas ni etiquetas internas).
+                </span>
+                <Button type="button" size="sm" variant="outline" disabled={descargandoPdf} onClick={onDescargarPdf}>
+                  {descargandoPdf ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
+                  {descargandoPdf ? "Generando PDF…" : "Descargar PDF"}
+                </Button>
+              </div>
+
+              {limpiarCitasVista(resumen) ? (
                 <div className="bg-muted/40 mx-auto w-full max-w-2xl rounded-lg border px-4 py-2.5 text-xs">
                   <span className="text-muted-foreground font-medium">Resumen: </span>
-                  {resumen.trim()}
+                  {limpiarCitasVista(resumen)}
                 </div>
               ) : null}
 
@@ -1185,11 +1266,11 @@ function EditorFormulario({
                   {nichoActual?.nombre ?? "Sin nicho"}
                 </p>
                 <h1 className="mb-4 text-2xl leading-tight font-bold sm:text-3xl">
-                  {titular.trim() || "(Sin titular todavía)"}
+                  {limpiarCitasVista(titular) || "(Sin titular todavía)"}
                 </h1>
                 <div className="space-y-4 text-[15px] leading-relaxed sm:text-base">
                   {entradaParrafos
-                    .map((p) => p.trim())
+                    .map(limpiarCitasVista)
                     .filter(Boolean)
                     .map((p, i) => (
                       <p key={i} className={i === 0 ? "text-lg leading-relaxed" : ""}>
@@ -1198,12 +1279,14 @@ function EditorFormulario({
                     ))}
                   <PreviewRefs ids={entradaFuentes} fuentes={fuentesListas} />
                   {secciones
-                    .filter((s) => s.subtitulo.trim() || s.parrafos.some((p) => p.trim()))
+                    .filter((s) => limpiarCitasVista(s.subtitulo) || s.parrafos.some((p) => limpiarCitasVista(p)))
                     .map((s, i) => (
                       <section key={i} className="space-y-3 pt-2">
-                        {s.subtitulo.trim() ? <h2 className="text-xl leading-snug font-semibold">{s.subtitulo.trim()}</h2> : null}
+                        {limpiarCitasVista(s.subtitulo) ? (
+                          <h2 className="text-xl leading-snug font-semibold">{limpiarCitasVista(s.subtitulo)}</h2>
+                        ) : null}
                         {s.parrafos
-                          .map((p) => p.trim())
+                          .map(limpiarCitasVista)
                           .filter(Boolean)
                           .map((p, j) => (
                             <p key={j}>{p}</p>
@@ -1215,21 +1298,23 @@ function EditorFormulario({
                 {fuentesListas.length > 0 ? (
                   <footer className="mt-8 border-t pt-4 font-sans">
                     <p className="mb-2 text-xs font-semibold">Fuentes</p>
-                    <ol className="text-muted-foreground space-y-1 text-xs">
-                      {fuentesListas.map((c) => (
-                        <li key={c.id}>
-                          <span className="text-foreground font-medium">{c.id}</span> ·{" "}
-                          {c.url ? (
-                            <a href={c.url} target="_blank" rel="noreferrer" className="hover:text-foreground underline underline-offset-2">
-                              {c.medio || c.titulo || c.url}
-                            </a>
-                          ) : (
-                            <span>{c.medio || c.titulo}</span>
-                          )}
-                          {c.titulo && c.medio ? `: ${c.titulo}` : ""}
-                          {c.id === fuentePrincipal ? " (origen de la noticia)" : ""}
-                        </li>
-                      ))}
+                    <ol className="text-muted-foreground list-decimal space-y-1 pl-4 text-xs">
+                      {fuentesListas.map((c) => {
+                        const medio = nombreMedioFuente(c)
+                        return (
+                          <li key={c.id}>
+                            {c.url ? (
+                              <a href={c.url} target="_blank" rel="noreferrer" className="hover:text-foreground underline underline-offset-2">
+                                {medio}
+                              </a>
+                            ) : (
+                              <span>{medio}</span>
+                            )}
+                            {c.titulo && medio && c.titulo !== medio ? `: ${c.titulo}` : ""}
+                            {c.id === fuentePrincipal ? " (origen de la noticia)" : ""}
+                          </li>
+                        )
+                      })}
                     </ol>
                   </footer>
                 ) : null}
@@ -1337,18 +1422,30 @@ function SelectorFuentesBloque({
 }
 
 function PreviewRefs({ ids, fuentes }: { ids: string[]; fuentes: FuenteManual[] }) {
-  if (!ids.length) return null
+  const encontradas = ids
+    .map((id) => fuentes.find((x) => x.id === id))
+    .filter((f): f is FuenteManual => Boolean(f))
+  if (encontradas.length === 0) return null
+  const primera = encontradas[0]
+  const nombre = nombreMedioFuente(primera)
+  if (!nombre) return null
+  const texto = encontradas.length > 1 ? `${nombre} +${encontradas.length - 1}` : nombre
   return (
-    <p className="mt-1 flex flex-wrap gap-1">
-      {ids.map((id) => {
-        const c = fuentes.find((x) => x.id === id)
-        if (!c) return null
-        return (
-          <span key={id} className="text-muted-foreground rounded border px-1.5 py-0.5 font-sans text-[10px]">
-            {id} · {c.medio || c.titulo || c.url}
-          </span>
-        )
-      })}
+    <p className="mt-1 flex flex-wrap gap-1 font-sans">
+      {primera.url ? (
+        <a
+          href={primera.url}
+          target="_blank"
+          rel="noreferrer"
+          className="bg-muted text-muted-foreground hover:text-foreground inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px] transition-colors"
+        >
+          {texto}
+        </a>
+      ) : (
+        <span className="bg-muted text-muted-foreground inline-flex items-center rounded-full px-2.5 py-0.5 text-[11px]">
+          {texto}
+        </span>
+      )}
     </p>
   )
 }

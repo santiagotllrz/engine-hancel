@@ -6,7 +6,7 @@ import { revalidatePath } from "next/cache"
 import { modeloDe } from "@/engine/agents/modelos"
 import { promptDe } from "@/engine/agents/prompts"
 import { analizarPendientes } from "@/engine/content/analisis"
-import { contarPalabras, redactarDesdeInsumos, type Redaccion } from "@/engine/redaccion/agente"
+import { contarPalabras, limpiarMarcasCita, redactarDesdeInsumos, type Redaccion } from "@/engine/redaccion/agente"
 import { imagenDeNoticia, subirImagenManual, type CreditoImagen, type ImagenNoticia } from "@/engine/redaccion/imagen"
 import {
   armarPromptExterno,
@@ -407,13 +407,13 @@ export async function guardarRedaccionManual(
     const cuenta = await cuentaActual()
     const supabase = supabaseAdmin()
 
-    const titular = entrada.titular.trim()
-    const resumen = entrada.resumen?.trim() || null
-    const entradaParrafos = entrada.entradaParrafos.map((p) => p.trim()).filter(Boolean)
+    const titular = limpiarMarcasCita(entrada.titular)
+    const resumen = entrada.resumen ? limpiarMarcasCita(entrada.resumen) || null : null
+    const entradaParrafos = entrada.entradaParrafos.map((p) => limpiarMarcasCita(p)).filter(Boolean)
     const secciones = entrada.secciones
       .map((s) => ({
-        subtitulo: s.subtitulo.trim(),
-        parrafos: s.parrafos.map((p) => p.trim()).filter(Boolean),
+        subtitulo: limpiarMarcasCita(s.subtitulo),
+        parrafos: s.parrafos.map((p) => limpiarMarcasCita(p)).filter(Boolean),
         fuentes: s.fuentes.map((f) => f.trim()).filter(Boolean),
       }))
       .filter((s) => s.subtitulo || s.parrafos.length > 0)

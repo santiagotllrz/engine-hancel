@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { CheckIcon, CopyIcon, ExternalLinkIcon, PenLineIcon, PencilIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, DownloadIcon, ExternalLinkIcon, Loader2Icon, PenLineIcon, PencilIcon, RefreshCwIcon, SendIcon, XIcon } from "lucide-react"
 
 import { contenidoDeNoticia } from "@/app/estudio/actions"
 import { moverEnRedaccion, publicarEnWeb, redaccionCompleta, type RedaccionCompleta } from "@/app/estudio/redaccion-actions"
@@ -260,9 +260,57 @@ function PanelRedaccion({
   const [pending, start] = React.useTransition()
   const [aviso, setAviso] = React.useState<{ ok: boolean; texto: string } | null>(null)
   const [copiado, setCopiado] = React.useState(false)
+  const [descargandoPdf, setDescargandoPdf] = React.useState(false)
   const r = datos?.redaccion
   const status = ficha.redaccion?.status ?? "sin_redaccion"
   const enCurso = status === "pendiente" || status === "redactando"
+
+  async function descargarPdf() {
+    if (!r || !datos) return
+    setAviso(null)
+    setDescargandoPdf(true)
+    try {
+      const usadas = (datos.citadas ?? []).filter((c) => r.fuentes_usadas.length === 0 || r.fuentes_usadas.includes(c.id))
+      const res = await fetch("/api/redaccion/pdf", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          titular: r.titular,
+          resumen: r.resumen ?? null,
+          nicho: ficha.redaccion?.nicho_nombre ?? ficha.tema ?? null,
+          entrada: r.entrada,
+          secciones: r.secciones,
+          fuentes: usadas.map((c) => ({ id: c.id, medio: c.medio ?? "", titulo: c.titulo ?? "", url: c.url ?? "" })),
+          fuentePrincipal: r.fuente_principal ?? null,
+          imagenUrl: datos.imagen ?? null,
+          imagenCredito: datos.imagenCredito
+            ? { medio: datos.imagenCredito.medio ?? null, autor: datos.imagenCredito.autor ?? null }
+            : null,
+        }),
+      })
+      if (!res.ok) {
+        const err = (await res.json().catch(() => null)) as { error?: string } | null
+        setAviso({ ok: false, texto: err?.error ?? "No se pudo generar el PDF." })
+        return
+      }
+      const blob = await res.blob()
+      const cd = res.headers.get("content-disposition") ?? ""
+      const match = cd.match(/filename="([^"]+)"/i)
+      const nombre = match?.[1] || "noticia.pdf"
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement("a")
+      a.href = url
+      a.download = nombre
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+    } catch {
+      setAviso({ ok: false, texto: "No se pudo descargar el PDF." })
+    } finally {
+      setDescargandoPdf(false)
+    }
+  }
 
   const accion = (d: "redaccion" | "descartado") =>
     start(async () => {
@@ -321,6 +369,12 @@ function PanelRedaccion({
         <Button size="sm" variant="outline" disabled={pending} onClick={() => onEditar(ficha, datos)}>
           <PencilIcon />
           Editar
+        </Button>
+      ) : null}
+      {status === "redactada" && r ? (
+        <Button size="sm" variant="outline" disabled={descargandoPdf} onClick={descargarPdf}>
+          {descargandoPdf ? <Loader2Icon className="animate-spin" /> : <DownloadIcon />}
+          {descargandoPdf ? "Generando PDF…" : "Descargar PDF"}
         </Button>
       ) : null}
       {status === "redactada" && r ? (

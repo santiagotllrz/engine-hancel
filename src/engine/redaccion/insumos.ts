@@ -155,6 +155,7 @@ MODO REDACCIÓN MANUAL (CHAT EXTERNO)
 Vas a redactar la noticia a partir del material de apoyo y las fuentes que te entrego abajo (y/o los archivos o enlaces que adjunte en este mismo mensaje).
 - Usa únicamente datos, cifras, fechas y citas verificables del material entregado. No inventes información.
 - Ten en cuenta las fuentes: atribuye cada dato, cifra y cita dentro del texto y señala qué fuentes respaldan la entrada y cada sección.
+- NUNCA insertes marcas de cita automáticas ni corchetes como [cite: 1], [cite: 1, 3], [1] o similares dentro de los párrafos, titular, resumen o subtítulos. Las referencias van únicamente en los arreglos "fuentes" de cada bloque.
 - Si ya te entrego fuentes numeradas (f1, f2…), usa esos mismos IDs. Si no te entrego lista de fuentes o identificas otras fuentes en los archivos/enlaces que te comparto, devuélvelas también en el campo "fuentes" del JSON con IDs f1, f2… (con medio, título, url si existe, fecha y tipo: "primaria" | "parte_interesada" | "medio").
 - Responde EXCLUSIVAMENTE con un bloque de código JSON válido (\`\`\`json ... \`\`\`), sin texto antes ni después, usando exactamente esta estructura:
 

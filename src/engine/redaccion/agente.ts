@@ -158,7 +158,29 @@ export function fuentesParaElAgente(fuentes: Fuente[]): FuenteEntrada[] {
   return salida
 }
 
-const textos = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0).map((x) => x.trim()) : [])
+/**
+ * Elimina marcas internas de citas que inyectan chats externos (Gemini/NotebookLM
+ * mete `[cite: 1, 3]`, `[cite_start]`, `[cite_end]`; ChatGPT mete `【4:0†source】`;
+ * Claude web search mete `<cite index="...">`). Las atribuciones reales viajan
+ * en los arreglos `fuentes` de cada bloque, nunca como etiquetas en el texto.
+ */
+export function limpiarMarcasCita(texto: string): string {
+  return texto
+    .replace(/<\/?cite[^>]*>/gi, "")
+    .replace(/\[cite(?:_start|_end)?(?::[^\]]*)?\]/gi, "")
+    .replace(/【[^】]*†[^】]*】/g, "")
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/\s+([.,;:!?»)])/g, "$1")
+    .trim()
+}
+
+const textos = (v: unknown): string[] =>
+  Array.isArray(v)
+    ? v
+        .filter((x): x is string => typeof x === "string" && x.trim().length > 0)
+        .map((x) => limpiarMarcasCita(x))
+        .filter((x) => x.length > 0)
+    : []
 
 export function contarPalabras(r: Pick<Redaccion, "entrada" | "secciones">): number {
   const cuerpo = [...r.entrada.parrafos, ...r.secciones.flatMap((s) => s.parrafos)].join(" ")
@@ -169,14 +191,19 @@ export function normalizarRedaccion(bruto: unknown): Redaccion {
   const o = (bruto ?? {}) as Record<string, unknown>
   const entrada = (o.entrada ?? {}) as Record<string, unknown>
   const secciones = (Array.isArray(o.secciones) ? o.secciones : []) as Record<string, unknown>[]
+  const resumenLimpio = typeof o.resumen === "string" ? limpiarMarcasCita(o.resumen) : ""
   const r: Redaccion = {
     status: o.status === "material_insuficiente" ? "material_insuficiente" : "ok",
-    titular: typeof o.titular === "string" ? o.titular.trim() : "",
+    titular: typeof o.titular === "string" ? limpiarMarcasCita(o.titular) : "",
     // Un resumen que llega cortado (con "..." o "…" al final) no se usa.
-    resumen: typeof o.resumen === "string" && o.resumen.trim() && !/(\.\.\.|…)\s*$/.test(o.resumen.trim()) ? o.resumen.trim() : null,
+    resumen: resumenLimpio && !/(\.\.\.|…)\s*$/.test(resumenLimpio) ? resumenLimpio : null,
     entrada: { parrafos: textos(entrada.parrafos), fuentes: textos(entrada.fuentes) },
     secciones: secciones
-      .map((s) => ({ subtitulo: typeof s.subtitulo === "string" ? s.subtitulo.trim() : "", parrafos: textos(s.parrafos), fuentes: textos(s.fuentes) }))
+      .map((s) => ({
+        subtitulo: typeof s.subtitulo === "string" ? limpiarMarcasCita(s.subtitulo) : "",
+        parrafos: textos(s.parrafos),
+        fuentes: textos(s.fuentes),
+      }))
       .filter((s) => s.parrafos.length > 0),
     fuente_principal: typeof o.fuente_principal === "string" ? o.fuente_principal : null,
     fuentes_usadas: textos(o.fuentes_usadas),
