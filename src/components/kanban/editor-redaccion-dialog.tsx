@@ -383,6 +383,8 @@ function EditorFormulario({
       const fd = new FormData()
       fd.append("archivo", archivo)
       if (newsId) fd.append("newsId", newsId)
+      fd.append("titular", titular)
+      fd.append("nicho", nichoActual?.nombre ?? "")
       fd.append("creditoMedio", imgCreditoMedio)
       fd.append("creditoAutor", imgCreditoAutor)
       fd.append("creditoUrlOrigen", imgCreditoUrl)
@@ -392,7 +394,7 @@ function EditorFormulario({
         return
       }
       setImagen({ url: r.imagen.url, ancho: r.imagen.ancho, alto: r.imagen.alto })
-      setAviso({ tipo: "ok", texto: "Imagen subida correctamente." })
+      setAviso({ tipo: "ok", texto: "Imagen subida con nombre SEO." })
     } finally {
       setSubiendoImg(false)
     }
@@ -406,6 +408,8 @@ function EditorFormulario({
       const fd = new FormData()
       fd.append("url", imgUrlEntrada.trim())
       if (newsId) fd.append("newsId", newsId)
+      fd.append("titular", titular)
+      fd.append("nicho", nichoActual?.nombre ?? "")
       fd.append("creditoMedio", imgCreditoMedio)
       fd.append("creditoAutor", imgCreditoAutor)
       fd.append("creditoUrlOrigen", imgCreditoUrl)
@@ -1022,19 +1026,24 @@ function EditorFormulario({
 
                 {imagen ? (
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-                    <div className="relative w-full shrink-0 sm:w-52">
-                      {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={imagen.url} alt="" className="aspect-[16/9] w-full rounded border object-cover" />
-                      <Button
-                        type="button"
-                        size="icon"
-                        variant="destructive"
-                        className="absolute top-1.5 right-1.5 size-6"
-                        onClick={() => setImagen(null)}
-                        title="Quitar imagen"
-                      >
-                        <XIcon className="size-3.5" />
-                      </Button>
+                    <div className="flex w-full shrink-0 flex-col gap-1 sm:w-52">
+                      <div className="relative">
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={imagen.url} alt="" className="aspect-[16/9] w-full rounded border object-cover" />
+                        <Button
+                          type="button"
+                          size="icon"
+                          variant="destructive"
+                          className="absolute top-1.5 right-1.5 size-6"
+                          onClick={() => setImagen(null)}
+                          title="Quitar imagen"
+                        >
+                          <XIcon className="size-3.5" />
+                        </Button>
+                      </div>
+                      <span className="text-muted-foreground truncate font-mono text-[10px]" title={imagen.url.split("?")[0]}>
+                        {decodeURIComponent(imagen.url.split("?")[0].split("/").pop() ?? "")}
+                      </span>
                     </div>
                     <div className="grid flex-1 gap-2 sm:grid-cols-3">
                       <Input

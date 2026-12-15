@@ -7,7 +7,7 @@ import { modeloDe } from "@/engine/agents/modelos"
 import { promptDe } from "@/engine/agents/prompts"
 import { analizarPendientes } from "@/engine/content/analisis"
 import { contarPalabras, limpiarMarcasCita, redactarDesdeInsumos, type Redaccion } from "@/engine/redaccion/agente"
-import { imagenDeNoticia, subirImagenManual, type CreditoImagen, type ImagenNoticia } from "@/engine/redaccion/imagen"
+import { imagenDeNoticia, renombrarImagenSeo, slugSeoImagen, subirImagenManual, type CreditoImagen, type ImagenNoticia } from "@/engine/redaccion/imagen"
 import {
   armarPromptExterno,
   extraerArchivo,
@@ -342,14 +342,15 @@ export async function importarJsonExterno(
   }
 }
 
-/** Sube la imagen destacada (archivo del equipo o URL) a R2 y devuelve sus metadatos. */
+/** Sube la imagen destacada (archivo del equipo o URL) a R2 con nombre SEO y devuelve sus metadatos. */
 export async function subirImagenRedaccion(
   form: FormData
 ): Promise<{ ok: true; imagen: ImagenNoticia } | { ok: false; error: string }> {
   try {
     const cuenta = await cuentaActual()
-    const newsIdRaw = String(form.get("newsId") ?? "").trim()
-    const clave = newsIdRaw || `manual-${crypto.randomUUID()}`
+    const titular = String(form.get("titular") ?? "").trim()
+    const nicho = String(form.get("nicho") ?? "").trim()
+    const clave = slugSeoImagen({ titular, nicho })
     const credito: CreditoImagen = {
       medio: String(form.get("creditoMedio") ?? "").trim() || null,
       autor: String(form.get("creditoAutor") ?? "").trim() || null,
@@ -476,6 +477,15 @@ export async function guardarRedaccionManual(
     const fuenteObj = fuentesLimpias.find((f) => f.id === fuentePrincipal) ?? fuentesLimpias[0] ?? null
     const ahora = new Date().toISOString()
 
+    // Si la imagen se subio antes de escribir el titular (sin-titulo-... / manual-...),
+    // la renombramos en R2 con el slug SEO del titular definitivo.
+    const imagenFinal = entrada.imagen
+      ? {
+          ...entrada.imagen,
+          url: await renombrarImagenSeo(cuenta.id, entrada.imagen.url, redaccion.titular, nicho?.nombre ?? null),
+        }
+      : null
+
     let newsId = entrada.newsId?.trim() || null
     let yaEnWeb = false
     let aviso = ""
@@ -491,7 +501,7 @@ export async function guardarRedaccionManual(
           link: `manual://${crypto.randomUUID()}`,
           snippet: resumen,
           source: fuenteObj?.medio || "Redacción manual",
-          image_url: entrada.imagen?.url ?? null,
+          image_url: imagenFinal?.url ?? null,
           status: "manual",
           keywords_matched: etiquetas.length ? etiquetas : null,
           promoted_by_hand: true,
@@ -508,10 +518,10 @@ export async function guardarRedaccionManual(
         titular: redaccion.titular,
         payload: redaccion,
         fuentes: fuentesLimpias,
-        imagen_url: entrada.imagen?.url ?? null,
-        imagen_credito: entrada.imagen?.credito ?? null,
-        imagen_ancho: entrada.imagen?.ancho ?? null,
-        imagen_alto: entrada.imagen?.alto ?? null,
+        imagen_url: imagenFinal?.url ?? null,
+        imagen_credito: imagenFinal?.credito ?? null,
+        imagen_ancho: imagenFinal?.ancho ?? null,
+        imagen_alto: imagenFinal?.alto ?? null,
         word_count: redaccion.word_count,
         model: entrada.origen ?? "manual",
         error: null,
@@ -561,7 +571,7 @@ export async function guardarRedaccionManual(
             title: redaccion.titular,
             snippet: resumen,
             source: fuenteObj?.medio || "Redacción manual",
-            image_url: entrada.imagen?.url ?? null,
+            image_url: imagenFinal?.url ?? null,
             keywords_matched: etiquetas.length ? etiquetas : null,
           })
           .eq("id", newsId)
@@ -584,10 +594,10 @@ export async function guardarRedaccionManual(
         titular: redaccion.titular,
         payload: redaccion,
         fuentes: fuentesLimpias,
-        imagen_url: entrada.imagen?.url ?? null,
-        imagen_credito: entrada.imagen?.credito ?? null,
-        imagen_ancho: entrada.imagen?.ancho ?? null,
-        imagen_alto: entrada.imagen?.alto ?? null,
+        imagen_url: imagenFinal?.url ?? null,
+        imagen_credito: imagenFinal?.credito ?? null,
+        imagen_ancho: imagenFinal?.ancho ?? null,
+        imagen_alto: imagenFinal?.alto ?? null,
         word_count: redaccion.word_count,
         model: modeloEditado,
         error: null,
