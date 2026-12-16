@@ -167,9 +167,35 @@ async function aJpeg(urls: string[]): Promise<{ ok: true; urls: string[] } | { o
   return { ok: true, urls: salida }
 }
 
+export type MedioInstagram = { tipo: "imagen" | "video"; url: string }
+
+/** Espera a que Instagram termine de procesar un contenedor hijo (necesario para videos en carrusel). */
+async function esperarContenedorInstagram(accountId: string, creationId: string, maxSeg = 90): Promise<{ ok: true } | { ok: false; error: string }> {
+  const limite = Date.now() + maxSeg * 1000
+  while (Date.now() < limite) {
+    const r = await ejecutar<Record<string, unknown>>(
+      accountId,
+      "instagram",
+      "INSTAGRAM_GET_POST_STATUS",
+      { creation_id: creationId },
+      25_000
+    )
+    if (r.ok) {
+      const datos = (r.data.data ?? r.data) as Record<string, unknown>
+      const status = String(datos.status_code ?? datos.status ?? "").toUpperCase()
+      if (status === "FINISHED" || status === "PUBLISHED") return { ok: true }
+      if (status === "ERROR" || status === "EXPIRED") {
+        return { ok: false, error: `Instagram rechazó el video del carrusel (${String(datos.status ?? status)}).` }
+      }
+    }
+    await new Promise((res) => setTimeout(res, 4000))
+  }
+  return { ok: false, error: "Instagram tardó demasiado en procesar uno de los videos del carrusel." }
+}
+
 export async function publicarInstagram(
   accountId: string,
-  opciones: { texto: string; imagenes?: string[]; video?: string; videosCarrusel?: string[] }
+  opciones: { texto: string; imagenes?: string[]; video?: string; videosCarrusel?: string[]; media?: MedioInstagram[] }
 ): Promise<ResultadoPublicacion> {
   const cuenta = await cuentaInstagram(accountId)
   if (!cuenta.ok) return cuenta
@@ -179,24 +205,73 @@ export async function publicarInstagram(
   if (existente) return { ok: true, postId: existente }
 
   let contenedor: string | null = null
+  const media = (opciones.media ?? []).filter((m) => Boolean(m?.url)).slice(0, 10)
+  const tieneMixtoOVideoEnMedia = media.length >= 2 && media.some((m) => m.tipo === "video")
   const videosCarrusel = (opciones.videosCarrusel ?? []).filter(Boolean).slice(0, 10)
-  if (videosCarrusel.length >= 2) {
+
+  if (tieneMixtoOVideoEnMedia) {
+    // Carrusel mixto (imagenes + videos en orden exacto): se crea cada hijo con
+    // `is_carousel_item: true`, se espera a que los videos queden FINISHED y se
+    // agrupan con `children` en el contenedor del carrusel.
+    const hijos: string[] = []
+    for (const item of media) {
+      if (item.tipo === "imagen") {
+        const jpg = await aJpeg([item.url])
+        if (!jpg.ok) return jpg
+        const h = await ejecutar(
+          accountId,
+          "instagram",
+          "INSTAGRAM_POST_IG_USER_MEDIA",
+          { ig_user_id: ig, image_url: jpg.urls[0], is_carousel_item: true },
+          90_000
+        )
+        if (!h.ok) return h
+        const hid = idDe(h.data)
+        if (!hid) return { ok: false, error: "Instagram no devolvió el id de una lámina del carrusel." }
+        hijos.push(hid)
+      } else {
+        const h = await ejecutar(
+          accountId,
+          "instagram",
+          "INSTAGRAM_POST_IG_USER_MEDIA",
+          { ig_user_id: ig, media_type: "VIDEO", video_url: item.url, is_carousel_item: true },
+          120_000
+        )
+        if (!h.ok) return h
+        const hid = idDe(h.data)
+        if (!hid) return { ok: false, error: "Instagram no devolvió el id de un video del carrusel." }
+        const listo = await esperarContenedorInstagram(accountId, hid, 90)
+        if (!listo.ok) return listo
+        hijos.push(hid)
+      }
+    }
+    const c = await ejecutar(
+      accountId,
+      "instagram",
+      "INSTAGRAM_CREATE_CAROUSEL_CONTAINER",
+      { ig_user_id: ig, children: hijos, caption },
+      180_000
+    )
+    if (!c.ok) return c
+    contenedor = idDe(c.data)
+  } else if (videosCarrusel.length >= 2) {
     // Un carrusel de videos (las laminas animadas de precios); el orden de la lista es el de las laminas.
     const c = await ejecutar(accountId, "instagram", "INSTAGRAM_CREATE_CAROUSEL_CONTAINER", { ig_user_id: ig, child_video_urls: videosCarrusel, caption }, 200_000)
     if (!c.ok) return c
     contenedor = idDe(c.data)
-  } else if (opciones.video) {
+  } else if (opciones.video || (media.length === 1 && media[0].tipo === "video")) {
+    const videoUrl = opciones.video ?? media[0].url
     const c = await ejecutar(accountId, "instagram", "INSTAGRAM_POST_IG_USER_MEDIA", {
       ig_user_id: ig,
       media_type: "REELS",
-      video_url: opciones.video,
+      video_url: videoUrl,
       caption,
       share_to_feed: true,
     }, 120_000)
     if (!c.ok) return c
     contenedor = idDe(c.data)
   } else {
-    const imagenes = (opciones.imagenes ?? []).filter(Boolean).slice(0, 10)
+    const imagenes = (media.length > 0 ? media.map((m) => m.url) : (opciones.imagenes ?? [])).filter(Boolean).slice(0, 10)
     if (imagenes.length === 0) return { ok: false, error: "La publicación no tiene imágenes." }
     const jpg = await aJpeg(imagenes)
     if (!jpg.ok) return jpg
@@ -209,11 +284,11 @@ export async function publicarInstagram(
   }
   if (!contenedor) return { ok: false, error: "Instagram no devolvió el contenedor de la publicación." }
 
-  // Publicar espera a que Instagram termine de procesar (un reel tarda).
+  // Publicar espera a que Instagram termine de procesar (un reel o carrusel con video tarda).
   const p = await ejecutar(accountId, "instagram", "INSTAGRAM_POST_IG_USER_MEDIA_PUBLISH", {
     ig_user_id: ig,
     creation_id: contenedor,
-    max_wait_seconds: opciones.video ? 240 : videosCarrusel.length >= 2 ? 120 : 90,
+    max_wait_seconds: opciones.video ? 240 : tieneMixtoOVideoEnMedia || videosCarrusel.length >= 2 ? 150 : 90,
   }, 280_000)
   if (!p.ok) return p
   return { ok: true, postId: idDe(p.data) ?? contenedor }

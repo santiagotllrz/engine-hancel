@@ -18,6 +18,7 @@ import {
   StarIcon,
   Trash2Icon,
   UploadIcon,
+  VideoIcon,
   XIcon,
 } from "lucide-react"
 
@@ -40,6 +41,7 @@ import { Textarea } from "@/components/ui/textarea"
 import type { CreditoImagen } from "@/engine/redaccion/imagen"
 import type { FuenteManual, InsumoTexto, TipoFuenteManual } from "@/engine/redaccion/insumos"
 import type { Nicho } from "@/engine/redaccion/nicho"
+import type { RecursoRed } from "@/engine/render/recursos-manuales"
 
 export type DatosInicialesEditor = {
   newsId: string
@@ -56,6 +58,8 @@ export type DatosInicialesEditor = {
   nichoSlug: string | null
   etiquetas: string[]
   imagen: { url: string; ancho: number | null; alto: number | null; credito: CreditoImagen | null } | null
+  insertoUrl?: string | null
+  recursosRedes?: RecursoRed[]
 }
 
 type SeccionEdit = { subtitulo: string; parrafos: string[]; fuentes: string[] }
@@ -190,6 +194,14 @@ function EditorFormulario({
   const [imgCreditoUrl, setImgCreditoUrl] = React.useState(inicial?.imagen?.credito?.url_origen ?? "")
   const [imgUrlEntrada, setImgUrlEntrada] = React.useState("")
   const [subiendoImg, setSubiendoImg] = React.useState(false)
+
+  // Recursos propios para redes (item de portada + fotos/videos para slides 2..N en Instagram)
+  const [claveRecursos] = React.useState<string>(() => inicial?.newsId ?? `draft-${Math.random().toString(36).slice(2, 10)}`)
+  const [insertoUrl, setInsertoUrl] = React.useState<string | null>(inicial?.insertoUrl ?? null)
+  const [insertoUrlEntrada, setInsertoUrlEntrada] = React.useState("")
+  const [subiendoInserto, setSubiendoInserto] = React.useState(false)
+  const [recursosRedes, setRecursosRedes] = React.useState<RecursoRed[]>(inicial?.recursosRedes ?? [])
+  const [subiendoRecurso, setSubiendoRecurso] = React.useState(false)
 
   // Asistente: insumos (separados de las fuentes publicables), IA interna y prompt externo
   const [indicaciones, setIndicaciones] = React.useState("")
@@ -426,6 +438,167 @@ function EditorFormulario({
     }
   }
 
+  // -------------------------------------- item de portada y recursos de redes
+
+  async function borrarRecursoR2(url: string) {
+    await fetch("/api/redaccion/recurso", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url }),
+    }).catch(() => undefined)
+  }
+
+  async function onSubirInsertoArchivo(e: React.ChangeEvent<HTMLInputElement>) {
+    const archivo = e.target.files?.[0]
+    e.target.value = ""
+    if (!archivo) return
+    setAviso(null)
+    setSubiendoInserto(true)
+    try {
+      const fd = new FormData()
+      fd.append("archivo", archivo)
+      fd.append("clave", claveRecursos)
+      fd.append("rol", "inserto")
+      const res = await fetch("/api/redaccion/recurso", { method: "POST", body: fd })
+      const data = (await res.json()) as { ok?: boolean; url?: string; error?: string }
+      if (!res.ok || !data.url) {
+        setAviso({ tipo: "error", texto: data.error ?? "No se pudo subir el ítem." })
+        return
+      }
+      if (insertoUrl) void borrarRecursoR2(insertoUrl)
+      setInsertoUrl(data.url)
+      setAviso({ tipo: "ok", texto: "Ítem de portada cargado." })
+    } catch {
+      setAviso({ tipo: "error", texto: "No se pudo subir el ítem." })
+    } finally {
+      setSubiendoInserto(false)
+    }
+  }
+
+  async function onCargarInsertoUrl() {
+    if (!insertoUrlEntrada.trim()) return
+    setAviso(null)
+    setSubiendoInserto(true)
+    try {
+      const fd = new FormData()
+      fd.append("url", insertoUrlEntrada.trim())
+      fd.append("clave", claveRecursos)
+      fd.append("rol", "inserto")
+      const res = await fetch("/api/redaccion/recurso", { method: "POST", body: fd })
+      const data = (await res.json()) as { ok?: boolean; url?: string; error?: string }
+      if (!res.ok || !data.url) {
+        setAviso({ tipo: "error", texto: data.error ?? "No se pudo descargar el ítem." })
+        return
+      }
+      if (insertoUrl) void borrarRecursoR2(insertoUrl)
+      setInsertoUrl(data.url)
+      setInsertoUrlEntrada("")
+      setAviso({ tipo: "ok", texto: "Ítem de portada cargado." })
+    } catch {
+      setAviso({ tipo: "error", texto: "No se pudo descargar el ítem." })
+    } finally {
+      setSubiendoInserto(false)
+    }
+  }
+
+  async function onSubirRecursosRedes(e: React.ChangeEvent<HTMLInputElement>) {
+    const archivos = Array.from(e.target.files ?? [])
+    e.target.value = ""
+    if (archivos.length === 0) return
+    const disponibles = Math.max(0, 9 - recursosRedes.length)
+    if (disponibles === 0) {
+      setAviso({ tipo: "error", texto: "Máximo 9 recursos adicionales (10 slides en total con la portada)." })
+      return
+    }
+    setAviso(null)
+    setSubiendoRecurso(true)
+    try {
+      for (const archivo of archivos.slice(0, disponibles)) {
+        const esVideo = archivo.type.startsWith("video/") || /\.(mp4|mov|m4v|webm)$/i.test(archivo.name)
+        if (esVideo) {
+          // Intentar subida directa firmada a R2 para no chocar con el tope de 4,5 MB de Vercel.
+          let urlPublica: string | null = null
+          try {
+            const ct = archivo.type || "video/mp4"
+            const sigRes = await fetch("/api/redaccion/recurso", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ accion: "firmar", clave: claveRecursos, rol: "recurso", tipo: "video", contentType: ct }),
+            })
+            const sig = (await sigRes.json()) as { ok?: boolean; uploadUrl?: string; publicUrl?: string; error?: string }
+            if (sigRes.ok && sig.uploadUrl && sig.publicUrl) {
+              const putRes = await fetch(sig.uploadUrl, { method: "PUT", headers: { "Content-Type": ct }, body: archivo })
+              if (putRes.ok) urlPublica = `${sig.publicUrl}?v=${Date.now().toString(36)}`
+            }
+          } catch {
+            // Respaldo por servidor si CORS de R2 bloquea el PUT directo.
+          }
+
+          if (!urlPublica) {
+            const fd = new FormData()
+            fd.append("archivo", archivo)
+            fd.append("clave", claveRecursos)
+            fd.append("rol", "recurso")
+            const res = await fetch("/api/redaccion/recurso", { method: "POST", body: fd })
+            const data = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; error?: string } | null
+            if (!res.ok || !data?.url) {
+              setAviso({ tipo: "error", texto: `${archivo.name}: ${data?.error ?? "No se pudo subir el video."}` })
+              continue
+            }
+            urlPublica = data.url
+          }
+
+          setRecursosRedes((prev) => [
+            ...prev,
+            { id: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, tipo: "video", url: urlPublica, nombre: archivo.name, credito: null },
+          ])
+        } else {
+          const fd = new FormData()
+          fd.append("archivo", archivo)
+          fd.append("clave", claveRecursos)
+          fd.append("rol", "recurso")
+          const res = await fetch("/api/redaccion/recurso", { method: "POST", body: fd })
+          const data = (await res.json().catch(() => null)) as { ok?: boolean; url?: string; ancho?: number; alto?: number; error?: string } | null
+          if (!res.ok || !data?.url) {
+            setAviso({ tipo: "error", texto: `${archivo.name}: ${data?.error ?? "No se pudo subir la imagen."}` })
+            continue
+          }
+          setRecursosRedes((prev) => [
+            ...prev,
+            {
+              id: `r-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              tipo: "imagen",
+              url: data.url as string,
+              nombre: archivo.name,
+              credito: null,
+              ancho: data.ancho ?? null,
+              alto: data.alto ?? null,
+            },
+          ])
+        }
+      }
+    } finally {
+      setSubiendoRecurso(false)
+    }
+  }
+
+  function moverRecursoRed(idx: number, delta: -1 | 1) {
+    const dest = idx + delta
+    if (dest < 0 || dest >= recursosRedes.length) return
+    setRecursosRedes((prev) => {
+      const copia = [...prev]
+      const [item] = copia.splice(idx, 1)
+      copia.splice(dest, 0, item)
+      return copia
+    })
+  }
+
+  function eliminarRecursoRed(idx: number) {
+    const borrado = recursosRedes[idx]
+    setRecursosRedes((prev) => prev.filter((_, i) => i !== idx))
+    if (borrado?.url) void borrarRecursoR2(borrado.url)
+  }
+
   // ------------------------------------------------ helpers de fuentes y bloques
 
   function toggleFuenteEnLista(lista: string[], id: string): string[] {
@@ -496,6 +669,8 @@ function EditorFormulario({
         nichoSlug: nichoSlug || null,
         etiquetas,
         imagen: imagen ? { ...imagen, credito } : null,
+        insertoUrl,
+        recursosRedes,
         origen,
       })
       if (!r.ok) {
@@ -504,8 +679,14 @@ function EditorFormulario({
       }
       onGuardado?.(r.aviso)
       onClose()
-    } catch {
-      setAviso({ tipo: "error", texto: "No se pudo guardar la noticia." })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : ""
+      setAviso({
+        tipo: "error",
+        texto: /server action|failed to find/i.test(msg)
+          ? "Hubo una actualización de la app. Recarga la página (F5) y vuelve a guardar."
+          : msg || "No se pudo guardar la noticia.",
+      })
     } finally {
       setGuardando(null)
     }
@@ -1065,6 +1246,179 @@ function EditorFormulario({
                   </div>
                 ) : null}
               </section>
+
+              {/* Recursos propios para redes sociales (solo noticias manuales o nuevas) */}
+              {!esEdicion || inicial?.esManual ? (
+                <section className="flex flex-col gap-4 rounded-lg border p-3.5">
+                  <div>
+                    <h3 className="text-sm font-semibold">Recursos propios para redes sociales (opcional)</h3>
+                    <p className="text-muted-foreground text-[11px]">
+                      Slide 1 usa la imagen destacada de arriba con el estilo actual. Aquí puedes subir el ítem/logo de portada
+                      (no se buscará en internet) y fotos o videos extra para slides 2..10 en Instagram. En Facebook saldrá solo
+                      la portada (slide 1). Todos estos archivos temporales se borran automáticamente al publicarse.
+                    </p>
+                  </div>
+
+                  {/* Item / elemento de portada */}
+                  <div className="bg-muted/30 flex flex-col gap-2.5 rounded-md border p-3">
+                    <div>
+                      <h4 className="text-xs font-semibold">Ítem de portada (slide 1)</h4>
+                      <p className="text-muted-foreground text-[11px]">
+                        Logo o foto recortada opcional para la esquina superior de la portada. Si lo dejas vacío, sale sin ítem.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="border-input bg-background hover:bg-accent inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors">
+                        {subiendoInserto ? <Loader2Icon className="size-3.5 animate-spin" /> : <UploadIcon className="size-3.5" />}
+                        Subir ítem
+                        <input
+                          type="file"
+                          accept="image/png,image/jpeg,image/webp"
+                          className="hidden"
+                          disabled={subiendoInserto}
+                          onChange={onSubirInsertoArchivo}
+                        />
+                      </label>
+                      <div className="flex min-w-52 flex-1 items-center gap-1.5">
+                        <Input
+                          value={insertoUrlEntrada}
+                          onChange={(e) => setInsertoUrlEntrada(e.target.value)}
+                          placeholder="O pega URL del logo/ítem (https://…)"
+                          disabled={subiendoInserto}
+                        />
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          disabled={subiendoInserto || !insertoUrlEntrada.trim()}
+                          onClick={onCargarInsertoUrl}
+                        >
+                          Cargar
+                        </Button>
+                      </div>
+                    </div>
+                    {insertoUrl ? (
+                      <div className="flex items-center gap-3">
+                        <div className="bg-background relative size-16 shrink-0 overflow-hidden rounded-lg border p-1">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={insertoUrl} alt="Ítem de portada" className="size-full object-contain" />
+                        </div>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => {
+                            const vieja = insertoUrl
+                            setInsertoUrl(null)
+                            void borrarRecursoR2(vieja)
+                          }}
+                        >
+                          <Trash2Icon className="size-3.5" />
+                          Quitar ítem
+                        </Button>
+                      </div>
+                    ) : null}
+                  </div>
+
+                  {/* Fotos y videos adicionales (slides 2..10 en Instagram) */}
+                  <div className="flex flex-col gap-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-semibold">
+                          Fotos, capturas y videos adicionales ({recursosRedes.length} / 9)
+                        </h4>
+                        <p className="text-muted-foreground text-[11px]">
+                          Cada imagen sale en slide 4:5 fondo blanco con logo y lema; cada video en 4:5 con bordes difuminados y logo.
+                        </p>
+                      </div>
+                      <label className="border-input hover:bg-accent inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors">
+                        {subiendoRecurso ? <Loader2Icon className="size-3.5 animate-spin" /> : <UploadIcon className="size-3.5" />}
+                        {subiendoRecurso ? "Subiendo…" : "Subir imágenes o videos"}
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/png,image/jpeg,image/webp,video/mp4,video/quicktime,video/webm"
+                          className="hidden"
+                          disabled={subiendoRecurso || recursosRedes.length >= 9}
+                          onChange={onSubirRecursosRedes}
+                        />
+                      </label>
+                    </div>
+
+                    {recursosRedes.length > 0 ? (
+                      <div className="flex flex-col gap-2">
+                        {recursosRedes.map((rec, idx) => (
+                          <div key={rec.id} className="bg-muted/30 flex flex-wrap items-center gap-3 rounded-md border p-2">
+                            <div className="bg-background relative flex h-16 w-14 shrink-0 items-center justify-center overflow-hidden rounded border">
+                              {rec.tipo === "video" ? (
+                                <video src={rec.url} muted playsInline className="size-full object-cover" />
+                              ) : (
+                                // eslint-disable-next-line @next/next/no-img-element
+                                <img src={rec.url} alt="" className="size-full object-cover" />
+                              )}
+                            </div>
+                            <div className="flex min-w-44 flex-1 flex-col gap-1.5">
+                              <div className="flex items-center gap-1.5 text-xs">
+                                <Badge variant="secondary" className="gap-1 font-normal">
+                                  {rec.tipo === "video" ? <VideoIcon className="size-3" /> : <ImageIcon className="size-3" />}
+                                  Slide {idx + 2} · {rec.tipo === "video" ? "Video" : "Imagen"}
+                                </Badge>
+                                {rec.nombre ? (
+                                  <span className="text-muted-foreground max-w-48 truncate text-[11px]">{rec.nombre}</span>
+                                ) : null}
+                              </div>
+                              <Input
+                                value={rec.credito ?? ""}
+                                onChange={(e) =>
+                                  setRecursosRedes((prev) =>
+                                    prev.map((x, i) => (i === idx ? { ...x, credito: e.target.value } : x))
+                                  )
+                                }
+                                placeholder={rec.tipo === "video" ? "Crédito opcional (ej. Agencia EFE)" : "Crédito opcional (ej. MinAgricultura)"}
+                                className="h-7 text-xs"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                disabled={idx === 0}
+                                onClick={() => moverRecursoRed(idx, -1)}
+                                title="Subir orden"
+                              >
+                                <ArrowUpIcon className="size-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                disabled={idx === recursosRedes.length - 1}
+                                onClick={() => moverRecursoRed(idx, 1)}
+                                title="Bajar orden"
+                              >
+                                <ArrowDownIcon className="size-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                size="icon"
+                                variant="ghost"
+                                className="size-7"
+                                onClick={() => eliminarRecursoRed(idx)}
+                                title="Quitar recurso"
+                              >
+                                <Trash2Icon className="size-3.5" />
+                              </Button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                </section>
+              ) : null}
             </div>
           </TabsContent>
 

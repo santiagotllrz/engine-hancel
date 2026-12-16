@@ -16,9 +16,11 @@ import {
   repartirVariantes,
 } from "./render"
 import { estamparCredito } from "./credito"
-import { subirCarrusel, subirImagenSuelta } from "./storage"
+import { renderRecursoImagen, type RecursoRed } from "./recursos-manuales"
+import { subirCarrusel, subirCarruselMixto, subirImagenSuelta, type ItemCarruselPublicado, type ItemCarruselSubir } from "./storage"
 import type { Slide } from "./templates"
 import { ESTILO_POR_DEFECTO, type Estilo } from "./theme"
+import { renderRecursoVideo } from "./video-recurso"
 
 /**
  * De la respuesta del agente de Instagram al carrusel subido.
@@ -31,8 +33,10 @@ import { ESTILO_POR_DEFECTO, type Estilo } from "./theme"
 export type CarouselPayload = {
   caption: string
   hashtags: string[]
-  /** En orden: es el orden del carrusel. */
+  /** En orden: es el orden del carrusel (imagenes). */
   images: string[]
+  /** Cuando el carrusel incluye recursos propios mixtos (imagenes y/o videos), en orden exacto. */
+  media?: ItemCarruselPublicado[]
   slideCount: number
   /** Si la portada salio sin foto, para poder revisarlo despues. */
   portadaSinFoto: boolean
@@ -311,12 +315,15 @@ export async function generarCarrusel(
       return descargada
     }
     const hecho = await fotoDelHecho(news)
+    const manual = await datosManualesNoticia(news)
     const fotoPortada = hecho?.foto ?? (await delBanco()) ?? (await descargarFoto(news?.image_url))
-    const hallado = news?.account_id ? await buscarInserto(elemento, news.account_id, fotoPortada) : null
+    const hallado = await resolverInserto(news, elemento, fotoPortada, manual)
     const insertoAjuste = hallado && hallado.proporcion > 0.62 && hallado.proporcion < 1.6 ? "llenar" : "encajar"
     const insertoPos = Math.floor(Math.random() * 4)
     const insertoForma = Math.random() < 0.5 ? "circulo" : "cuadrado"
     const antetitulo = (etiqueta || news?.tema || news?.niche || "").trim() || null
+    const recursos = manual.esManual ? manual.recursos.slice(0, 9) : []
+    const totalManual = 1 + recursos.length
     let png = await renderSlide(
       {
         slide: slides[0],
@@ -329,10 +336,53 @@ export async function generarCarrusel(
         insertoForma,
         insertoAjuste,
       },
-      1,
-      { ...estilo, mostrarPaginacion: false }
+      totalManual,
+      { ...estilo, mostrarPaginacion: totalManual > 1 && estilo.mostrarPaginacion }
     )
     if (hecho) png = await estamparCredito(png, hecho.medio, estilo)
+
+    if (recursos.length > 0) {
+      const [logoClaro, logoOscuro] = await Promise.all([descargarFoto(estilo.logoClaro), descargarFoto(estilo.logoOscuro)])
+      const itemsRecursos = await renderizarRecursosPropios(recursos, {
+        logoClaro,
+        logoOscuro,
+        estilo,
+        total: totalManual,
+      })
+      const { media, images } = await subirCarruselMixto(pieceKey, [{ tipo: "imagen", buffer: png }, ...itemsRecursos])
+      let portadaFacebook: string | undefined
+      if (conPortadaFacebook) {
+        let fbPng = await renderSlide(
+          {
+            slide: slides[0],
+            variante: "portada",
+            foto: fotoPortada,
+            etiqueta: antetitulo,
+            logo,
+            inserto: hallado?.imagen ?? null,
+            insertoPos,
+            insertoForma,
+            insertoAjuste,
+          },
+          1,
+          { ...estilo, mostrarPaginacion: false }
+        )
+        if (hecho) fbPng = await estamparCredito(fbPng, hecho.medio, estilo)
+        portadaFacebook = await subirImagenSuelta(pieceKey, "facebook", fbPng)
+      }
+      return {
+        caption,
+        hashtags,
+        images,
+        media,
+        ...(portadaFacebook ? { portadaFacebook } : {}),
+        slideCount: media.length,
+        portadaSinFoto: fotoPortada === null,
+        terminosFoto: terminos.slice(0, 6),
+        creditos,
+      }
+    }
+
     const images = await subirCarrusel(pieceKey, [png])
     return {
       caption,
@@ -372,7 +422,8 @@ export async function generarCarrusel(
   // El elemento de la portada: la cosa concreta de la que habla la noticia,
   // buscada en internet y no en el banco de fotos. Es opcional de verdad: si no
   // aparece nada utilizable la portada sale como siempre, sin hueco raro.
-  const hallado = news?.account_id ? await buscarInserto(elemento, news.account_id) : null
+  const manual = await datosManualesNoticia(news)
+  const hallado = await resolverInserto(news, elemento, null, manual)
   const inserto = hallado?.imagen ?? null
   // Un logo apaisado recortado a cuadro pierde las puntas y deja de leerse:
   // "Asocolflores" salia como "socolflore". Lo cuadrado se rellena, que luce
@@ -716,7 +767,8 @@ async function generarCarruselPlogy(
   }
 
   const [logoClaro, logoOscuro] = await Promise.all([descargarFoto(estilo.logoClaro), descargarFoto(estilo.logoOscuro)])
-  const hallado = news?.account_id ? await buscarInserto(elemento, news.account_id) : null
+  const manual = await datosManualesNoticia(news)
+  const hallado = await resolverInserto(news, elemento, null, manual)
   const tema = [news?.niche, news?.tema].filter(Boolean).join(" + ")
   const reparto = repartirPlogy(slides.map((s) => ({ items: s.type === "text" ? s.items : null })))
   const total = slides.length + 1
@@ -865,13 +917,14 @@ async function generarCarruselAlterno(
   }
 
   const [logoClaro, logoOscuro] = await Promise.all([descargarFoto(estilo.logoClaro), descargarFoto(estilo.logoOscuro)])
+  const manual = await datosManualesNoticia(news)
   // El elemento recortado de la portada ("impacto" y "periodico"), con los
   // mismos criterios que la clasica: forma y esquina a suertes, y llenar solo
-  // si la imagen es casi cuadrada.
+  // si la imagen es casi cuadrada. En noticias manuales NUNCA se busca en internet.
   const hecho = await fotoDelHecho(news)
   const fotoPortada = hecho?.foto ?? (await delBanco(0)) ?? (await descargarFoto(news?.image_url))
   // Se busca despues de tener la foto: el elemento no puede repetir lo que ya se ve en ella.
-  const hallado = plantilla !== "editorial" && news?.account_id ? await buscarInserto(elemento, news.account_id, fotoPortada) : null
+  const hallado = plantilla !== "editorial" ? await resolverInserto(news, elemento, fotoPortada, manual) : null
   const insertoForma = Math.random() < 0.5 ? ("circulo" as const) : ("cuadrado" as const)
   const insertoAjuste = hallado && hallado.proporcion > 0.62 && hallado.proporcion < 1.6 ? ("llenar" as const) : ("encajar" as const)
   const insertoPos = Math.floor(Math.random() * 4)
@@ -886,6 +939,80 @@ async function generarCarruselAlterno(
   const reparto = plantilla === "impacto" ? Array.from({ length: interiores }, () => (conFotos ? ("foto" as const) : ("texto" as const))) : repartirNoticia(interiores, conFotos)
   // La fecha de la noticia, para el pie del estilo periodico ("28 de octubre de 2026").
   const fecha = new Date(news?.created_at ?? Date.now()).toLocaleDateString("es-CO", { day: "numeric", month: "long", year: "numeric", timeZone: "America/Bogota" })
+
+  // Noticias manuales con recursos propios (imagenes y/o videos):
+  // Slide 1 igual al estilo actual (con el item manual si se cargo, nunca buscado
+  // en internet) + Slides 2..N con cada recurso propio formateado en 4:5.
+  // En Facebook sale solo la portada (slide 1) sin paginacion.
+  const recursosManuales = manual.esManual ? manual.recursos.slice(0, 9) : []
+  if (recursosManuales.length > 0) {
+    const totalManual = 1 + recursosManuales.length
+    let portadaPng = await renderNoticia({
+      plantilla,
+      composicion: "portada",
+      titular: titularDe(slides[0]),
+      nicho,
+      fecha,
+      foto: fotoPortada,
+      inserto: hallado?.imagen ?? null,
+      insertoForma,
+      insertoAjuste,
+      insertoPos,
+      n: 1,
+      total: totalManual,
+      logoClaro,
+      logoOscuro,
+      estilo,
+    })
+    if (hecho) portadaPng = await estamparCredito(portadaPng, hecho.medio, estilo)
+
+    const itemsRecursos = await renderizarRecursosPropios(recursosManuales, {
+      logoClaro,
+      logoOscuro,
+      estilo,
+      total: totalManual,
+    })
+    const { media, images } = await subirCarruselMixto(pieceKey, [
+      { tipo: "imagen", buffer: portadaPng },
+      ...itemsRecursos,
+    ])
+
+    let portadaFacebook: string | undefined
+    if (conPortadaFacebook) {
+      const estiloFb = { ...estilo, mostrarPaginacion: false }
+      let fbPng = await renderNoticia({
+        plantilla,
+        composicion: "portada",
+        titular: titularDe(slides[0]),
+        nicho,
+        fecha,
+        foto: fotoPortada,
+        inserto: hallado?.imagen ?? null,
+        insertoForma,
+        insertoAjuste,
+        insertoPos,
+        n: 1,
+        total: 1,
+        logoClaro,
+        logoOscuro,
+        estilo: estiloFb,
+      })
+      if (hecho) fbPng = await estamparCredito(fbPng, hecho.medio, estiloFb)
+      portadaFacebook = await subirImagenSuelta(pieceKey, "facebook", fbPng)
+    }
+
+    return {
+      caption,
+      hashtags,
+      images,
+      media,
+      ...(portadaFacebook ? { portadaFacebook } : {}),
+      slideCount: media.length,
+      portadaSinFoto: fotoPortada === null,
+      terminosFoto: terminos.slice(0, 6),
+      creditos,
+    }
+  }
   if (estilo.formato === "imagen_unica" || slides.length === 1) {
     const estiloPortada = { ...estilo, mostrarPaginacion: false }
     let png = await renderNoticia({
@@ -1030,4 +1157,120 @@ async function fotoGrande(url: string, minimo = 600): Promise<string | null> {
   } catch {
     return null
   }
+}
+
+type DatosManualesNoticia = {
+  esManual: boolean
+  insertoUrl: string | null
+  recursos: RecursoRed[]
+}
+
+async function datosManualesNoticia(news: RawNews | null): Promise<DatosManualesNoticia> {
+  if (!news?.id || news.status !== "manual") {
+    return { esManual: false, insertoUrl: null, recursos: [] }
+  }
+  try {
+    const { data } = await supabaseAdmin()
+      .from("news_redacciones")
+      .select("inserto_url, recursos_redes")
+      .eq("raw_news_id", news.id)
+      .maybeSingle()
+    const fila = data as { inserto_url?: string | null; recursos_redes?: unknown } | null
+    const recursos: RecursoRed[] = Array.isArray(fila?.recursos_redes)
+      ? (fila.recursos_redes as Record<string, unknown>[])
+          .filter((r) => r && typeof r === "object" && typeof r.url === "string" && r.url.trim().length > 0)
+          .map((r, i) => ({
+            id: typeof r.id === "string" ? r.id : `r${i + 1}`,
+            tipo: r.tipo === "video" ? "video" : "imagen",
+            url: String(r.url),
+            nombre: typeof r.nombre === "string" ? r.nombre : undefined,
+            credito: typeof r.credito === "string" ? r.credito : null,
+            ancho: typeof r.ancho === "number" ? r.ancho : null,
+            alto: typeof r.alto === "number" ? r.alto : null,
+          }))
+      : []
+    return {
+      esManual: true,
+      insertoUrl: typeof fila?.inserto_url === "string" && fila.inserto_url.trim() ? fila.inserto_url.trim() : null,
+      recursos,
+    }
+  } catch {
+    return { esManual: true, insertoUrl: null, recursos: [] }
+  }
+}
+
+/**
+ * Resuelve el item/inserto de la portada:
+ * - En noticias manuales NUNCA busca en internet; usa el `inserto_url` que
+ *   cargo el editor o devuelve `null` (portada sin item).
+ * - En noticias automaticas sigue usando `buscarInserto`.
+ */
+async function resolverInserto(
+  news: RawNews | null,
+  elemento: string,
+  fotoPortada: string | null,
+  manual: DatosManualesNoticia
+): Promise<{ imagen: string; proporcion: number } | null> {
+  if (manual.esManual) {
+    if (!manual.insertoUrl) return null
+    const imagen = await descargarInserto(manual.insertoUrl)
+    if (!imagen) return null
+    try {
+      const sharp = (await import("sharp")).default
+      const buf = Buffer.from(imagen.split(",")[1] ?? "", "base64")
+      const meta = await sharp(buf).metadata()
+      const proporcion = meta.width && meta.height ? meta.width / meta.height : 1
+      return { imagen, proporcion }
+    } catch {
+      return { imagen, proporcion: 1 }
+    }
+  }
+  return news?.account_id ? await buscarInserto(elemento, news.account_id, fotoPortada) : null
+}
+
+/** Renderiza cada recurso propio (imagen o video) a un slide 4:5 (1080x1350). */
+async function renderizarRecursosPropios(
+  recursos: RecursoRed[],
+  opciones: { logoClaro: string | null; logoOscuro: string | null; estilo: Estilo; total: number }
+): Promise<ItemCarruselSubir[]> {
+  const sharp = (await import("sharp")).default
+  const salida: ItemCarruselSubir[] = []
+
+  for (const [idx, rec] of recursos.entries()) {
+    if (rec.tipo === "video") {
+      const mp4 = await renderRecursoVideo({
+        videoUrl: rec.url,
+        logoClaro: opciones.logoClaro,
+        logoOscuro: opciones.logoOscuro,
+        credito: rec.credito,
+        estilo: opciones.estilo,
+      })
+      salida.push({ tipo: "video", buffer: mp4 })
+    } else {
+      const res = await fetch(rec.url, { signal: AbortSignal.timeout(20_000) })
+      if (!res.ok) continue
+      const bruto = Buffer.from(await res.arrayBuffer())
+      if (bruto.length === 0) continue
+      const { data: jpg, info } = await sharp(bruto)
+        .rotate()
+        .resize({ width: 1400, height: 1400, fit: "inside", withoutEnlargement: true })
+        .flatten({ background: "#ffffff" })
+        .jpeg({ quality: 90, mozjpeg: true })
+        .toBuffer({ resolveWithObject: true })
+      const png = await renderRecursoImagen({
+        imagen: `data:image/jpeg;base64,${jpg.toString("base64")}`,
+        anchoImg: info.width,
+        altoImg: info.height,
+        credito: rec.credito,
+        logoOscuro: opciones.logoOscuro,
+        logoClaro: opciones.logoClaro,
+        n: idx + 2,
+        total: opciones.total,
+        estilo: opciones.estilo,
+      })
+      salida.push({ tipo: "imagen", buffer: png })
+    }
+  }
+
+  return salida
 }

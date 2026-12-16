@@ -1293,7 +1293,9 @@ alter table public.generation_config
 -- El nicho (tema del portal) de cada noticia redactada.
 alter table public.news_redacciones
   add column if not exists nicho_slug text,
-  add column if not exists nicho_nombre text;
+  add column if not exists nicho_nombre text,
+  add column if not exists inserto_url text,
+  add column if not exists recursos_redes jsonb;
 -- El portal de noticias de cada empresa (aplicada el 2026-10-15): la URL del
 -- webhook y el secreto con que se firman los envios, el switch de envio
 -- automatico, el estado del envio de cada redaccion y el registro de entregas.

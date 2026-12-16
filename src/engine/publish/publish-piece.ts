@@ -242,11 +242,13 @@ async function publicarCarrusel(piece: ContentPiece): Promise<PublishResult> {
     caption?: string
     hashtags?: string[]
     images?: string[]
+    media?: { tipo: "imagen" | "video"; url: string }[]
   }
 
+  const media = payload?.media ?? []
   const imagenes = payload?.images ?? []
-  if (imagenes.length === 0) {
-    return { ok: false, error: "El carrusel no tiene imagenes." }
+  if (media.length === 0 && imagenes.length === 0) {
+    return { ok: false, error: "El carrusel no tiene imágenes ni videos." }
   }
 
   // Instagram no deja links que se puedan tocar en el texto: se manda a la bio,
@@ -262,7 +264,11 @@ async function publicarCarrusel(piece: ContentPiece): Promise<PublishResult> {
     .filter((parte): parte is string => !!parte && parte.trim().length > 0)
     .join("\n\n")
 
-  const resultado = await publicarInstagram(piece.account_id, { texto, imagenes })
+  const resultado = await publicarInstagram(piece.account_id, {
+    texto,
+    imagenes,
+    ...(media.length > 0 ? { media } : {}),
+  })
   return resultado.ok ? { ok: true, urn: resultado.postId } : { ok: false, error: resultado.error }
 }
 

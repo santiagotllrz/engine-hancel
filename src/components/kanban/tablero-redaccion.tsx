@@ -94,6 +94,8 @@ function aDatosIniciales(ficha: FichaRedaccion, datos: RedaccionCompleta): Datos
     imagen: datos.imagen
       ? { url: datos.imagen, ancho: datos.imagenAncho, alto: datos.imagenAlto, credito: datos.imagenCredito }
       : null,
+    insertoUrl: datos.insertoUrl ?? null,
+    recursosRedes: datos.recursosRedes ?? [],
   }
 }
 

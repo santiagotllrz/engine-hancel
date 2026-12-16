@@ -56,6 +56,53 @@ export async function subirCarrusel(
   return urls
 }
 
+export type ItemCarruselSubir =
+  | { tipo: "imagen"; buffer: Buffer }
+  | { tipo: "video"; buffer: Buffer }
+
+export type ItemCarruselPublicado = { tipo: "imagen" | "video"; url: string }
+
+/**
+ * Sube un carrusel mixto (imagenes y/o videos, en orden) dentro de `pieceKey/`.
+ * Como todo vive en la misma carpeta del job, `limpiarPublicados()` borra tanto
+ * las imagenes como los videos en cuanto salen en todas las redes.
+ */
+export async function subirCarruselMixto(
+  pieceKey: string,
+  items: ItemCarruselSubir[]
+): Promise<{ media: ItemCarruselPublicado[]; images: string[] }> {
+  const supabase = supabaseAdmin()
+  const version = Date.now().toString(36)
+  const media: ItemCarruselPublicado[] = []
+  const images: string[] = []
+
+  for (const [indice, item] of items.entries()) {
+    const numero = String(indice + 1).padStart(2, "0")
+    if (item.tipo === "imagen") {
+      const ruta = `${pieceKey}/${numero}.jpg`
+      const { error } = await supabase.storage.from(BUCKET).upload(ruta, await aJpeg(item.buffer), {
+        contentType: "image/jpeg",
+        upsert: true,
+      })
+      if (error) throw new Error(`No se pudo subir la imagen ${numero}: ${error.message}`)
+      const url = `${supabase.storage.from(BUCKET).getPublicUrl(ruta).data.publicUrl}?v=${version}`
+      media.push({ tipo: "imagen", url })
+      images.push(url)
+    } else {
+      const ruta = `${pieceKey}/${numero}.mp4`
+      const { error } = await supabase.storage.from(BUCKET).upload(ruta, item.buffer, {
+        contentType: "video/mp4",
+        upsert: true,
+      })
+      if (error) throw new Error(`No se pudo subir el video ${numero}: ${error.message}`)
+      const url = `${supabase.storage.from(BUCKET).getPublicUrl(ruta).data.publicUrl}?v=${version}`
+      media.push({ tipo: "video", url })
+    }
+  }
+
+  return { media, images }
+}
+
 /**
  * Sube una imagen suelta dentro de la carpeta de un carrusel.
  *

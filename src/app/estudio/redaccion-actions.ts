@@ -19,6 +19,7 @@ import {
 } from "@/engine/redaccion/insumos"
 import { nichoDeNoticia, nichosDeCuenta } from "@/engine/redaccion/nicho"
 import { pedirRedaccion } from "@/engine/redaccion/tick"
+import type { RecursoRed } from "@/engine/render/recursos-manuales"
 import { supabaseAdmin } from "@/engine/supabase-admin"
 import { cuentaActual } from "@/lib/accounts"
 import { despertarRedaccion } from "@/lib/redaccion-despertar"
@@ -117,6 +118,10 @@ export type RedaccionCompleta = {
   imagenAlto: number | null
   /** De donde salio la foto: se publica como "Foto: <medio>". */
   imagenCredito: { medio: string | null; autor: string | null; url_origen: string | null } | null
+  /** Item/elemento de portada cargado manualmente (nunca buscado en internet). */
+  insertoUrl: string | null
+  /** Recursos propios adicionales (imagenes/videos) para slides 2..N en Instagram. */
+  recursosRedes: RecursoRed[]
   nichoSlug: string | null
   nichoNombre: string | null
   etiquetas: string[]
@@ -136,7 +141,7 @@ export async function redaccionCompleta(newsId: string): Promise<{ ok: true; dat
     const [{ data: r }, { data: f }, { data: raw }] = await Promise.all([
       supabase
         .from("news_redacciones")
-        .select("status, payload, fuentes, imagen_url, imagen_ancho, imagen_alto, imagen_credito, nicho_slug, nicho_nombre, web_version, error, model, redactada_at")
+        .select("status, payload, fuentes, imagen_url, imagen_ancho, imagen_alto, imagen_credito, inserto_url, recursos_redes, nicho_slug, nicho_nombre, web_version, error, model, redactada_at")
         .eq("raw_news_id", newsId)
         .eq("account_id", cuenta.id)
         .maybeSingle(),
@@ -151,6 +156,8 @@ export async function redaccionCompleta(newsId: string): Promise<{ ok: true; dat
       imagen_ancho: number | null
       imagen_alto: number | null
       imagen_credito: RedaccionCompleta["imagenCredito"]
+      inserto_url: string | null
+      recursos_redes: RecursoRed[] | null
       nicho_slug: string | null
       nicho_nombre: string | null
       web_version: number
@@ -170,6 +177,8 @@ export async function redaccionCompleta(newsId: string): Promise<{ ok: true; dat
         imagenAncho: fila?.imagen_ancho ?? null,
         imagenAlto: fila?.imagen_alto ?? null,
         imagenCredito: fila?.imagen_credito ?? null,
+        insertoUrl: fila?.inserto_url ?? null,
+        recursosRedes: Array.isArray(fila?.recursos_redes) ? fila.recursos_redes : [],
         nichoSlug: fila?.nicho_slug ?? null,
         nichoNombre: fila?.nicho_nombre ?? null,
         etiquetas: keywords,
@@ -392,6 +401,8 @@ export type EntradaGuardarManual = {
   nichoSlug: string | null
   etiquetas: string[]
   imagen: { url: string; ancho: number | null; alto: number | null; credito: CreditoImagen | null } | null
+  insertoUrl?: string | null
+  recursosRedes?: RecursoRed[]
   origen?: "manual" | "manual+ia" | "manual+externa"
 }
 
@@ -486,6 +497,20 @@ export async function guardarRedaccionManual(
         }
       : null
 
+    const insertoUrl = entrada.insertoUrl?.trim() || null
+    const recursosRedes: RecursoRed[] = (entrada.recursosRedes ?? [])
+      .filter((r) => r && typeof r.url === "string" && r.url.trim().length > 0)
+      .slice(0, 9)
+      .map((r, i) => ({
+        id: r.id?.trim() || `r${i + 1}`,
+        tipo: r.tipo === "video" ? "video" : "imagen",
+        url: r.url.trim(),
+        nombre: r.nombre?.trim() || undefined,
+        credito: r.credito?.trim() || null,
+        ancho: typeof r.ancho === "number" ? r.ancho : null,
+        alto: typeof r.alto === "number" ? r.alto : null,
+      }))
+
     let newsId = entrada.newsId?.trim() || null
     let yaEnWeb = false
     let aviso = ""
@@ -522,6 +547,8 @@ export async function guardarRedaccionManual(
         imagen_credito: imagenFinal?.credito ?? null,
         imagen_ancho: imagenFinal?.ancho ?? null,
         imagen_alto: imagenFinal?.alto ?? null,
+        inserto_url: insertoUrl,
+        recursos_redes: recursosRedes.length > 0 ? recursosRedes : null,
         word_count: redaccion.word_count,
         model: entrada.origen ?? "manual",
         error: null,
@@ -598,6 +625,8 @@ export async function guardarRedaccionManual(
         imagen_credito: imagenFinal?.credito ?? null,
         imagen_ancho: imagenFinal?.ancho ?? null,
         imagen_alto: imagenFinal?.alto ?? null,
+        inserto_url: insertoUrl,
+        recursos_redes: recursosRedes.length > 0 ? recursosRedes : null,
         word_count: redaccion.word_count,
         model: modeloEditado,
         error: null,
@@ -649,13 +678,28 @@ export async function eliminarBorrador(newsId: string): Promise<Resultado> {
     const supabase = supabaseAdmin()
     const { data } = await supabase
       .from("news_redacciones")
-      .select("status, web_version")
+      .select("status, web_version, inserto_url, recursos_redes")
       .eq("raw_news_id", newsId)
       .eq("account_id", cuenta.id)
       .maybeSingle()
-    const fila = data as { status: string; web_version: number } | null
+    const fila = data as {
+      status: string
+      web_version: number
+      inserto_url: string | null
+      recursos_redes: { url?: string }[] | null
+    } | null
     if (fila && (fila.status !== "borrador" || fila.web_version > 0)) {
       return { ok: false, error: "Esta noticia ya salió de borrador y no se puede eliminar." }
+    }
+    if (fila) {
+      const prefijo = `redaccion-recursos/${cuenta.id}/`
+      const urls = [fila.inserto_url, ...(fila.recursos_redes ?? []).map((r) => r?.url)].filter(
+        (u): u is string => typeof u === "string" && u.includes(prefijo)
+      )
+      const rutas = [...new Set(urls.map((u) => decodeURIComponent(u.split("?")[0].slice(u.split("?")[0].indexOf(prefijo)))))]
+      if (rutas.length) {
+        await supabase.storage.from("carousels").remove(rutas).catch(() => undefined)
+      }
     }
     const { error } = await supabase.from("raw_news").delete().eq("id", newsId).eq("account_id", cuenta.id)
     if (error) throw new Error(error.message)

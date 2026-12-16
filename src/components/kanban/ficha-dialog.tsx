@@ -304,7 +304,11 @@ function PanelPieza({ pieza, newsId }: { pieza: PiezaDelTablero; newsId: string 
   const esCarrusel = pieza.network === "instagram"
   const publicada = pieza.status === "published"
   const rechazada = pieza.status === "rejected"
-  const imagenes = esCarrusel ? (pieza.payload.images ?? []) : []
+  const mediaCarrusel = esCarrusel
+    ? (pieza.payload.media && pieza.payload.media.length > 0
+        ? pieza.payload.media
+        : (pieza.payload.images ?? []).map((url) => ({ tipo: "imagen" as const, url })))
+    : []
 
   const texto = esCarrusel
     ? [pieza.payload.caption, (pieza.payload.hashtags ?? []).join(" ")].filter(Boolean).join("\n\n")
@@ -341,18 +345,29 @@ function PanelPieza({ pieza, newsId }: { pieza: PiezaDelTablero; newsId: string 
 
       {pieza.publish_error ? <p className="text-destructive text-xs">{pieza.publish_error}</p> : null}
 
-      {imagenes.length > 0 ? (
+      {mediaCarrusel.length > 0 ? (
         <div className="flex gap-2 overflow-x-auto pb-1">
-          {imagenes.map((src, i) => (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img
-              key={src}
-              src={src}
-              alt={`Lamina ${i + 1}`}
-              className="h-36 w-28 shrink-0 rounded-md border object-cover"
-              loading="lazy"
-            />
-          ))}
+          {mediaCarrusel.map((item, i) =>
+            item.tipo === "video" ? (
+              <video
+                key={item.url}
+                src={item.url}
+                controls
+                muted
+                playsInline
+                className="h-36 w-28 shrink-0 rounded-md border bg-black object-cover"
+              />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                key={item.url}
+                src={item.url}
+                alt={`Lamina ${i + 1}`}
+                className="h-36 w-28 shrink-0 rounded-md border object-cover"
+                loading="lazy"
+              />
+            )
+          )}
         </div>
       ) : null}
 

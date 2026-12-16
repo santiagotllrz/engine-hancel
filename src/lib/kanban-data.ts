@@ -41,7 +41,12 @@ export type PiezaDelTablero = {
   id: string
   network: string
   status: string
-  payload: PiecePayload & { images?: string[]; caption?: string; image?: string | null }
+  payload: PiecePayload & {
+    images?: string[]
+    media?: { tipo: "imagen" | "video"; url: string }[]
+    caption?: string
+    image?: string | null
+  }
   published_at: string | null
   linkedin_urn: string | null
   publish_error: string | null

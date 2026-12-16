@@ -60,6 +60,31 @@ export function urlPublicaR2(ruta: string): string {
   return `${r2().publica}/${rutaObjeto(ruta)}`
 }
 
+/**
+ * URL firmada (PUT, 10 min) para subir archivos pesados (videos) directo del
+ * navegador a R2 sin pasar por el tope de 4,5 MB de las funciones de Vercel.
+ */
+export async function firmarSubidaR2(
+  ruta: string,
+  contentType: string,
+  expiraSeg = 600
+): Promise<{ uploadUrl: string; publicUrl: string; ruta: string }> {
+  const { aws, endpoint } = r2()
+  const limpia = ruta.replace(/^\/+/, "")
+  const firmado = await aws.sign(
+    new Request(`${endpoint}/${rutaObjeto(limpia)}?X-Amz-Expires=${expiraSeg}`, {
+      method: "PUT",
+      headers: { "Content-Type": contentType },
+    }),
+    { aws: { signQuery: true } }
+  )
+  return {
+    uploadUrl: firmado.url,
+    publicUrl: urlPublicaR2(limpia),
+    ruta: limpia,
+  }
+}
+
 function storageR2() {
   const de = {
     async upload(ruta: string, cuerpo: Buffer | Uint8Array | ArrayBuffer | Blob, opciones?: { contentType?: string; upsert?: boolean }): Promise<{ data: { path: string } | null; error: Err }> {

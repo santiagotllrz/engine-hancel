@@ -43,6 +43,40 @@ export async function limpiarPublicados(): Promise<{ carpetas: number; archivos:
     archivos += rutas.length
   }
 
+  /**
+   * Limpia los recursos temporales de redes (videos, fotos extra e item de
+   * portada) de una noticia manual en `redaccion-recursos/<accountId>/...` y
+   * vacia sus columnas en `news_redacciones`. La foto principal de la noticia
+   * (`redaccion/<accountId>/...`) NO se toca: el portal la sigue mostrando.
+   */
+  const limpiarRecursosManuales = async (rawNewsId: string | null) => {
+    if (!rawNewsId) return
+    const { data } = await s
+      .from("news_redacciones")
+      .select("id, account_id, inserto_url, recursos_redes")
+      .eq("raw_news_id", rawNewsId)
+      .maybeSingle()
+    const fila = data as {
+      id: string
+      account_id: string
+      inserto_url: string | null
+      recursos_redes: { url?: string }[] | null
+    } | null
+    if (!fila || (!fila.inserto_url && (!fila.recursos_redes || fila.recursos_redes.length === 0))) return
+
+    const prefijo = `redaccion-recursos/${fila.account_id}/`
+    const urls = [fila.inserto_url, ...(fila.recursos_redes ?? []).map((r) => r?.url)].filter(
+      (u): u is string => typeof u === "string" && u.includes(prefijo)
+    )
+    const rutas = [...new Set(urls.map((u) => decodeURIComponent(u.split("?")[0].slice(u.split("?")[0].indexOf(prefijo)))))]
+    if (rutas.length) {
+      const r = await st.remove(rutas)
+      if (r.error) throw new Error(r.error.message)
+      archivos += rutas.length
+    }
+    await s.from("news_redacciones").update({ inserto_url: null, recursos_redes: null }).eq("id", fila.id)
+  }
+
   // La cola vieja del estudio: piezas generadas que nunca salieron ocupaban
   // espacio para siempre (asi se lleno InsForge). Los carruseles de noticias no
   // se descartan: todo lo que se redacta sale el mismo dia (ver el tick).
@@ -55,14 +89,14 @@ export async function limpiarPublicados(): Promise<{ carpetas: number; archivos:
   // Noticias: por carrusel (job de Instagram), cuando todas sus piezas salieron.
   const { data: piezas } = await s
     .from("content_pieces")
-    .select("id, job_instagram_id, payload")
+    .select("id, raw_news_id, job_instagram_id, payload")
     .eq("status", "published")
     .lt("published_at", antes)
     .not("job_instagram_id", "is", null)
     .is("payload->archivos_borrados", null)
     .limit(200)
-  const porJob = new Map<string, { id: string; payload: Record<string, unknown> }[]>()
-  for (const p of (piezas ?? []) as { id: string; job_instagram_id: string; payload: Record<string, unknown> }[]) {
+  const porJob = new Map<string, { id: string; raw_news_id: string | null; payload: Record<string, unknown> }[]>()
+  for (const p of (piezas ?? []) as { id: string; raw_news_id: string | null; job_instagram_id: string; payload: Record<string, unknown> }[]) {
     porJob.set(p.job_instagram_id, [...(porJob.get(p.job_instagram_id) ?? []), p])
   }
   for (const [job, lista] of [...porJob].slice(0, POR_PASADA)) {
@@ -75,6 +109,7 @@ export async function limpiarPublicados(): Promise<{ carpetas: number; archivos:
       if ((count ?? 0) > 0) continue
       await vaciar(job)
       await vaciar(`jpeg/${job}`)
+      await limpiarRecursosManuales(lista[0]?.raw_news_id ?? null)
       const marca = new Date().toISOString()
       for (const p of lista) await s.from("content_pieces").update({ payload: { ...p.payload, archivos_borrados: marca } }).eq("id", p.id)
       carpetas++
@@ -105,18 +140,19 @@ export async function limpiarPublicados(): Promise<{ carpetas: number; archivos:
   const viejo = new Date(Date.now() - DIAS_SIN_PUBLICAR * 86400_000).toISOString()
   const { data: muertas } = await s
     .from("content_pieces")
-    .select("id, job_instagram_id, payload")
+    .select("id, raw_news_id, job_instagram_id, payload")
     .in("status", ["discarded", "rejected", "failed"])
     .lt("created_at", viejo)
     .not("job_instagram_id", "is", null)
     .is("payload->archivos_borrados", null)
     .limit(POR_PASADA)
-  for (const p of (muertas ?? []) as { id: string; job_instagram_id: string; payload: Record<string, unknown> }[]) {
+  for (const p of (muertas ?? []) as { id: string; raw_news_id: string | null; job_instagram_id: string; payload: Record<string, unknown> }[]) {
     try {
       const { count } = await s.from("content_pieces").select("id", { count: "exact", head: true }).eq("job_instagram_id", p.job_instagram_id).in("status", ["generated", "approved", "publishing"])
       if ((count ?? 0) === 0) {
         await vaciar(p.job_instagram_id)
         await vaciar(`jpeg/${p.job_instagram_id}`)
+        await limpiarRecursosManuales(p.raw_news_id)
         carpetas++
       }
       await s.from("content_pieces").update({ payload: { ...p.payload, archivos_borrados: new Date().toISOString() } }).eq("id", p.id)
