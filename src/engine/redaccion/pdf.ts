@@ -72,9 +72,11 @@ async function descargarImagenJpeg(url: string): Promise<{ buffer: Buffer; ancho
     const sharp = (await import("sharp")).default
     const { data, info } = await sharp(bruto)
       .rotate()
-      .resize({ width: 1200, withoutEnlargement: true })
+      // Mismo recorte 16:9 centrado (`aspect-[16/9] object-cover`) que la vista
+      // previa en pantalla y el portal: evita franjas blancas en fotos verticales.
+      .resize(1280, 720, { fit: "cover", position: "centre" })
       .flatten({ background: "#ffffff" })
-      .jpeg({ quality: 84, mozjpeg: true })
+      .jpeg({ quality: 86, mozjpeg: true })
       .toBuffer({ resolveWithObject: true })
     return { buffer: data, ancho: info.width, alto: info.height }
   } catch {
@@ -193,12 +195,15 @@ export async function generarPdfNoticia(datos: DatosPdfNoticia): Promise<Buffer>
       doc.moveDown(0.85)
     }
 
-    // Imagen destacada
+    // Imagen destacada (16:9 a todo el ancho util, igual que la vista previa)
     if (imagen) {
-      const altoImg = Math.min(280, Math.round((anchoUtil * imagen.alto) / Math.max(1, imagen.ancho)))
+      const altoImg = Math.round((anchoUtil * 9) / 16)
       asegurarEspacio(altoImg + 28)
       const yImg = doc.y
-      doc.image(imagen.buffer, margenIzq, yImg, { fit: [anchoUtil, altoImg], align: "center" })
+      doc.save()
+      doc.roundedRect(margenIzq, yImg, anchoUtil, altoImg, 6).clip()
+      doc.image(imagen.buffer, margenIzq, yImg, { width: anchoUtil, height: altoImg })
+      doc.restore()
       doc.y = yImg + altoImg + 5
       if (datos.imagenCredito?.medio?.trim()) {
         const credito = `Foto: ${datos.imagenCredito.medio.trim()}${
